@@ -198,7 +198,7 @@ def march(h):
         p = p + dr * d; n += 1
     a.plot(*p, "o", color=ORANGE, ms=4, zorder=5)
     a.plot([0, p[0]], [.9, p[1]], color=ORANGE, lw=1.2)
-    a.text(-.05, .55, "eye", fontsize=9, ha="center"); a.set_xlim(-1.6, 7.4); a.set_ylim(-1.0, 3.5)
+    a.text(-.05, -.2, "eye", fontsize=9, ha="center"); a.set_xlim(-1.6, 7.4); a.set_ylim(-1.0, 3.5)
     a.set_aspect("equal"); a.axis("off"); a.set_title(f"Each step is as long as it's safe ({n} steps)", fontsize=9.5, loc="left")
     tex = h.run(GLSL / "lighthouse.frag", (960, 540), {"STAGE": 1, "SHOW_STEPS": 1}, "f4", u_time=2.0)
     m = b.imshow(pixels(tex)[..., 0], cmap="cividis", vmin=0, vmax=80); b.axis("off")

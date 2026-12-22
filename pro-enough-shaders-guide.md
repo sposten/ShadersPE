@@ -10,7 +10,7 @@ You don't need to be a rendering engineer. You need to be **Pro Enough**: able t
 
 The guide has five parts. **Part 1** covers what shaders are, the four languages you'll meet, and how to think in pixels. **Part 2** draws with pure math: shapes, noise, and color done right, including HDR displays. **Part 3** is about surfaces: vertices, textures, physically based light, and shadows. **Part 4** is one project from a blank file to a finished picture: **Gull Point**, a lighthouse at dusk in fog, built in six stages. **Part 5** covers the working world: post-processing, compute shaders, modern renderers, ray tracing, speed, debugging, flash safety, and a playbook for black screens.
 
-**Prerequisites:** you've written some code in any language, and you remember that $\sin$ goes up and down. If vectors and dot products are fuzzy, *The "Pro Enough" Guide to 3D Math & Transformations* fixes that, and it covers cameras and matrices in depth so this guide doesn't have to. *The "Pro Enough" Guide to Modern GPU Design* explains the hardware underneath.
+**Prerequisites:** you've written some code in any language, and you remember that a sine wave goes up and down. If vectors and dot products are fuzzy, *The "Pro Enough" Guide to 3D Math & Transformations* fixes that, and it covers cameras and matrices in depth so this guide doesn't have to. *The "Pro Enough" Guide to Modern GPU Design* explains the hardware underneath.
 
 **What was tested.** Every GLSL, WGSL, HLSL and Metal listing here was compiled, and every rendered picture came from running the guide's own shaders, on one Mac with an Apple M5 Max. The HLSL was compiled with Microsoft's compiler but not drawn, since that needs Windows, and the HDR window code was type-checked but not shown on a display. Other GPUs may differ in small ways, and Section 39 covers the usual ones.
 
@@ -104,7 +104,7 @@ Shadertoy is a wonderful library and a legal trap. Its terms say that a shader w
 A GPU draws triangles. You hand it a list of corner points and two programs, and it does the rest. *The "Pro Enough" Guide to Modern GPU Design* opens up the hardware (its Section 14). Here's the version you need to write code.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Your app: buffers, textures, a draw call"] --> B["Vertex shader: where does this corner go?"]
     B --> C["Rasterizer: which pixels does the triangle cover?"]
     C --> D["Fragment shader: what color is this pixel?"]
@@ -146,7 +146,7 @@ A shader has four kinds of input, and most confusion comes from mixing them up:
 
 The output is a color, written to a **render target**. That's often the screen, but it can equally be a texture that the next shader reads. Chaining those is called making **passes**, and nearly every effect in Part 5 is built that way.
 
-> **Try It Yourself (3 mins):** The three corners of the big triangle come from `gl_VertexID` values 0, 1 and 2. Work through the bit arithmetic by hand and write down `p` and the final position for each. Which corner of the screen do all three share as their nearest?
+> **Try It Yourself (3 mins):** The three corners of the big triangle come from `gl_VertexID` values 0, 1 and 2. Work through the bit arithmetic by hand and write down `p` and the final position for each. The screen runs from -1 to 1 in both directions. What fraction of the triangle's area is on screen?
 
 ### 4. Four Languages, One Shader
 
@@ -1668,7 +1668,7 @@ Real lights each have their own rhythm. This one turns once in 12 seconds, with 
 Everything so far went into one floating-point texture of real light values. In this scene the lamp reaches about 8, and only about 0.4 percent of the pixels are above 1. That small fraction is where the last bit of magic comes from. Now three small shaders turn light into a photograph.
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["lighthouse.frag: linear light, 16-bit float"] --> B["bright.frag: keep what's above 1, half size"]
     B --> C["blur.frag: horizontal"]
     C --> D["blur.frag: vertical"]
@@ -1869,7 +1869,7 @@ Threads in one group can share a small block of fast memory and wait for each ot
 
 ![A dark blue field with thousands of glowing particles tracing curved currents and eddies, brightest where the streams converge](figures/fig15_current.jpg)
 
-*Figure 17. Particles following an invented ocean current. The picture is a count of how many particles are in each pixel.*
+*Figure 17. Particles following an invented ocean current. The picture counts how often a particle visited each pixel over the last 30 steps. This one used 300,000; the live page uses 100,000.*
 
 Here's the shader that moves them, from `current.wgsl`:
 
@@ -1895,7 +1895,7 @@ fn cs_move(@builtin(global_invocation_id) id: vec3u) {
 }
 ```
 
-The physics takes one idea. `stream` is an invisible landscape, and water flows along its contour lines, never up or down it. Turning the slope by 90 degrees gives you that direction. Flow built this way can't pile up anywhere, so the current looks natural. It's called a **stream function**, and doing the same with noise is known as curl noise.
+The physics takes one idea. `stream` is an invisible landscape, and water flows along its contour lines, never up or down it. Turning the slope by 90 degrees gives you that direction. Water built this way can't pile up anywhere, so the current looks natural. The *particles* can, because they lag behind on the turns, and that lag draws the bright lines. It's called a **stream function**, and doing the same with noise is known as curl noise.
 
 #### Races and Atomics
 
@@ -1931,7 +1931,7 @@ When is it better than a full-screen triangle? When you need to write to more th
 
 WebGL has no compute shaders. That's the biggest practical reason to move to WebGPU. As of December 2026, WebGPU works in current Chrome, Edge and Safari on most recent devices, and in Firefox on Windows and on Macs with Apple silicon. Linux and older Android devices are patchier. Check for `navigator.gpu`, and keep a fallback.
 
-> **Try It Yourself (10 mins):** A 1920 by 1080 image is processed by a shader with `@workgroup_size(8, 8)`. How many groups in each direction? Why does the shader still need the bounds check? Then open `/viewer/current.html` and raise the particle count until it stutters.
+> **Try It Yourself (10 mins):** A 1920 by 1080 image is processed by a shader with `@workgroup_size(8, 8)`. How many groups in each direction? Why does the shader still need the bounds check? Then open `/viewer/current.html`, and raise `COUNT` in that file until it stutters.
 
 ### 33. How Renderers Are Organized: Forward, Deferred and Clustered
 
@@ -2089,7 +2089,7 @@ In rough order of payoff:
 > [!NOTE]
 > **Stutter is not slowness.** If a game runs smoothly and then hitches the first time an explosion appears, it's probably compiling a shader variant at that moment. The cure is to compile ahead of time, behind a loading screen.
 
-> **Try It Yourself (10 mins):** In the viewer, set the lighthouse to full resolution, then to half, and compare the milliseconds. Does the time drop to a quarter? If not, what else might be in that number? Then change the beam's 48 steps to 12 in the shader. Can you see the difference?
+> **Try It Yourself (10 mins):** In the viewer, set the lighthouse to full resolution, then to half, and compare the milliseconds between frames. Does the time drop to a quarter? If not, what else might be in that number? Then change the beam's 48 steps to 12 in the shader. Can you see the difference?
 
 ### 37. Debugging and Profiling Tools
 
@@ -2139,7 +2139,7 @@ Run it several times and take the best or the median. Laptops change speed with 
 
 Vulkan, Direct3D 12 and Metal all have an optional checker that watches your API calls and complains in plain sentences. In WebGPU it's always on, and the messages appear in the browser console. Read the *first* error. The next forty are usually its children.
 
-> **Try It Yourself (10 mins):** Add `debugView` to `lighthouse.frag` and use it to show the ray distance `t`, with a range of 30 to 100. Where's the picture orange, and where's it blue? Then make the ray miss everything and see what your code does with -1.
+> **Try It Yourself (10 mins):** Add `debugView` to `lighthouse.frag` and use it to show the distance `t`: just before `return col;`, write `return debugView(t, 30.0, 100.0).rgb;`. Where's the picture orange, and where's it blue? What does the sky show, and why?
 
 ### 38. Safety and Accessibility: Flashes, Motion and Color
 
@@ -2288,3 +2288,483 @@ The pixels don't know what they're part of. Each one does its small sum and hold
 
 > **Try It Yourself (20 mins):** Start an empty file. Without looking anything up, write a shader that draws a soft-edged circle in the middle of the screen that slowly changes size and glows. Then check it against Sections 5, 6 and 8. If you got it, you're Pro Enough.
 
+## Appendix A: The Cheat Sheet
+
+### The Same Thing in Four Languages
+
+| Idea | GLSL (ES 3.00) | HLSL | MSL | WGSL |
+| :--- | :--- | :--- | :--- | :--- |
+| 3 floats | `vec3` | `float3` | `float3` | `vec3f` |
+| 4x4 matrix | `mat4` | `float4x4` | `float4x4` | `mat4x4f` |
+| Constant variable | `const` or just assign | `const` | `const` | `let` |
+| Changeable variable | `float x` | `float x` | `float x` | `var x` |
+| Blend | `mix(a,b,t)` | `lerp(a,b,t)` | `mix(a,b,t)` | `mix(a,b,t)` |
+| Fraction | `fract` | `frac` | `fract` | `fract` |
+| Clamp to 0..1 | `clamp(x,0.0,1.0)` | `saturate` | `saturate` | `saturate` |
+| Modulo, always positive | `mod(x,y)` | `x-y*floor(x/y)` | `x-y*floor(x/y)` | `x-y*floor(x/y)` |
+| Angle of (x, y) | `atan(y,x)` | `atan2(y,x)` | `atan2(y,x)` | `atan2(y,x)` |
+| 1/sqrt | `inversesqrt` | `rsqrt` | `rsqrt` | `inverseSqrt` |
+| Matrix times vector | `M * v` | `mul(M, v)` | `M * v` | `M * v` |
+| Pixel derivative | `dFdx`, `dFdy` | `ddx`, `ddy` | `dfdx`, `dfdy` | `dpdx`, `dpdy` |
+| Derivative size | `fwidth` | `fwidth` | `fwidth` | `fwidth` |
+| Read a texture | `texture(t, uv)` | `t.Sample(s, uv)` | `t.sample(s, uv)` | `textureSample(t, s, uv)` |
+| Read at a mip level | `textureLod` | `t.SampleLevel` | `t.sample(s, uv, level(n))` | `textureSampleLevel` |
+| Pixel position | `gl_FragCoord` | `SV_Position` | `[[position]]` | `@builtin(position)` |
+| Row 0 is at the | Bottom | Top | Top | Top |
+| Throw pixel away | `discard` | `discard` | `discard_fragment()` | `discard` |
+
+### Coordinates
+
+| Goal | Code |
+| :--- | :--- |
+| 0..1 across | `uv = gl_FragCoord.xy / u_resolution` |
+| Centered, square cells | `p = (2.0 * gl_FragCoord.xy - u_resolution) / u_resolution.y` |
+| Move right by a | `p.x -= a` |
+| Twice as big | `p /= 2.0`, then multiply distance by 2 |
+| Tile | `cell = floor(p); local = fract(p) - 0.5` |
+| Mirror | `p.x = abs(p.x)` |
+| Polar | `r = length(p); a = atan(p.y, p.x)` |
+
+### Shapes and Edges
+
+| Goal | Code |
+| :--- | :--- |
+| Circle | `length(p) - r` |
+| Box | `d = abs(p) - half; length(max(d, 0.0)) + min(max(d.x, d.y), 0.0)` |
+| Round the corners | subtract a radius from the distance |
+| Union, overlap, cut | `min(a, b)`, `max(a, b)`, `max(a, -b)` |
+| Outline | `abs(d) - width` |
+| Anti-aliased fill | `1.0 - smoothstep(-0.5 * aa, 0.5 * aa, d)`, with `aa = fwidth(d)` |
+| Glow | `exp(-k * max(d, 0.0))` |
+
+### Color and Output
+
+| Fact | Value |
+| :--- | :--- |
+| Order at the end of a frame | Bloom, exposure, tone map, encode, dither, interface |
+| sRGB 0.5 in linear light | 0.214 |
+| Linear 0.5 in sRGB | 0.735 |
+| Middle gray | 0.18 linear, about code 118 of 255 |
+| Luminance weights (sRGB primaries) | 0.2126, 0.7152, 0.0722 |
+| Broadcast HDR reference white | 203 nits: 0.58 in PQ, 0.75 in HLG |
+| Windows scRGB 1.0 (HDR display) | 80 nits |
+| Apple EDR 1.0 | Current white, whatever it is |
+
+### Light
+
+| Goal | Formula |
+| :--- | :--- |
+| Diffuse | `max(dot(N, L), 0.0)` |
+| Half vector | `normalize(L + V)` |
+| Fresnel | `f0 + (1.0 - f0) * pow(1.0 - VoH, 5.0)` |
+| F0 | 0.02 water, 0.04 most things, base color for metals |
+| GGX alpha | roughness squared |
+| Fog | `mix(fogColor, color, exp(-density * distance))` |
+| Point light falloff | 1 / distance squared |
+
+### Budgets
+
+| Fact | Value |
+| :--- | :--- |
+| 60 fps, 90 fps, 120 fps | 16.7 ms, 11.1 ms, 8.3 ms |
+| Pixels in 1080p, 1440p, 4K | 2.1, 3.7, 8.3 million |
+| 4K texture, 8 bytes per pixel | 66 MB |
+| Mipmaps | One third more memory |
+| Flash limit | No more than 3 in any one second |
+
+## Appendix B: The Glossary
+
+### A
+
+- **ACES (Academy Color Encoding System):** a film-industry color system; its tone curves are widely imitated in games.
+- **AgX:** a tone mapping approach in which very bright colors fade toward white.
+- **Aliasing:** false patterns from sampling too coarsely: jagged edges, moiré, shimmer.
+- **Alpha:** how opaque a pixel is, from 0 to 1.
+- **Alpha testing:** discarding pixels below an alpha cutoff, as for leaves.
+- **Alpha to coverage:** turning alpha into a share of MSAA samples.
+- **Ambient occlusion (AO):** how much of the surroundings a point can see; darkens corners.
+- **Anisotropic filtering:** taking several texture samples along a slanted surface's long direction.
+- **ASTC (Adaptive Scalable Texture Compression):** a texture format GPUs read directly, common on phones.
+- **Atmospheric scattering:** the physics of how air colors the sky.
+- **Atomic operation:** a read-change-write that other threads can't interrupt.
+
+### B
+
+- **Banding:** visible steps in a smooth gradient.
+- **Barrier:** a command that makes later GPU work wait for earlier writes.
+- **BC (Block Compression):** the family of compressed texture formats used on desktops.
+- **Beer's law:** light fades exponentially with distance through a medium.
+- **Bias (shadow):** a small offset that stops a surface from shadowing itself.
+- **Bilateral filter:** a blur that respects edges.
+- **Bilinear filtering:** blending the four nearest texels.
+- **Bitangent:** the direction of increasing v on a surface.
+- **Blinn-Phong:** a simple highlight model using the half vector.
+- **Bloom:** a glow added around very bright pixels.
+- **Blue noise:** randomness with no large blotches.
+- **BT.2020, BT.2100, BT.2408:** ITU documents for wide-gamut video, HDR signals, and HDR practice.
+- **BVH (Bounding Volume Hierarchy):** a tree of nested boxes that speeds up ray tests.
+
+### C
+
+- **Cascaded shadow maps (CSM):** several shadow maps for near, middle and far.
+- **Chromatic aberration:** colored fringes from a lens, or an imitation of them.
+- **Circle of confusion:** the disc an out-of-focus point spreads into.
+- **Clip space:** the coordinates a vertex shader outputs.
+- **Clustered shading:** lighting with a short light list for each 3D block of the view.
+- **Comparison sampler:** a sampler that returns the result of a depth test.
+- **compushady:** a Python package for running compute shaders; includes the DXC compiler.
+- **Compute shader:** a GPU program not tied to triangles or pixels.
+- **Cook-Torrance:** the 1982 microfacet reflection model behind PBR.
+- **Coverage:** how much of a pixel a shape fills.
+- **Cube map:** six square images covering every direction.
+- **Curl noise:** noise turned into a flow with no sinks.
+
+### D
+
+- **D (normal distribution function, NDF):** the share of microfacets facing a direction.
+- **Deferred shading:** storing surface properties first, then lighting each pixel once.
+- **Denoiser:** a filter that cleans up noisy ray-traced images.
+- **Depth of field:** blur away from the focus distance.
+- **Depth prepass:** drawing depth first so hidden pixels are skipped.
+- **Depth test:** keeping only the nearest surface at each pixel.
+- **Derivative:** here, how much a value changes from one pixel to the next.
+- **Dielectric:** any non-metal.
+- **Direct3D (D3D), DirectX:** Microsoft's graphics API and the family it belongs to.
+- **Display P3:** a color space with a wider gamut than sRGB, common on phones and laptops.
+- **Dithering:** adding fine noise before rounding, to hide banding.
+- **DLSS (Deep Learning Super Sampling):** NVIDIA's upscaling and frame generation.
+- **Domain warping:** distorting coordinates with noise before using them.
+- **Draw call:** a command to draw some geometry.
+- **DXC (DirectX Shader Compiler):** Microsoft's HLSL compiler.
+
+### E
+
+- **EDR (Extended Dynamic Range):** Apple's relative HDR system, where 1.0 is current white.
+- **Energy conservation:** a surface never reflects more light than it receives.
+- **Environment map:** a picture of the surroundings in every direction.
+- **ETC2 (Ericsson Texture Compression 2):** a compressed texture format on mobile GPUs.
+- **Exposure:** one multiplier for the brightness of the whole picture.
+
+### F
+
+- **F0:** reflectance when looking straight at a surface.
+- **fBm (Fractal Brownian Motion):** several octaves of noise added together.
+- **Flash (WCAG):** a pair of opposing brightness changes of at least 10 percent, with the darker one below 80 percent.
+- **Forward shading:** lighting each object as it's drawn.
+- **Forward+:** forward shading with per-tile light lists.
+- **Fragment:** a candidate pixel, before depth testing and blending.
+- **Fragment shader:** the program that colors each fragment; called a pixel shader in Direct3D.
+- **Frame debugger:** a tool that records one frame and lets you inspect every step.
+- **Frame generation:** inventing frames between rendered ones.
+- **Fresnel effect:** surfaces reflect more at grazing angles.
+- **FSR (FidelityFX Super Resolution):** AMD's upscaling family.
+- **Furnace test:** checking energy conservation with a white object in a white room.
+- **FXAA (Fast Approximate Anti-Aliasing):** an edge-smoothing filter for finished images.
+
+### G
+
+- **G term (geometry, masking-shadowing):** the share of microfacets not hidden by others.
+- **G-buffer:** the textures of surface properties used in deferred shading.
+- **Gamma:** loosely, the curve between stored values and light.
+- **Gamut:** the set of colors a space can describe.
+- **Gaussian blur:** a blur weighted by a bell curve.
+- **GGX:** a popular microfacet distribution with a long tail.
+- **Ghosting:** trails left by temporal effects.
+- **GLSL (OpenGL Shading Language):** the shading language of OpenGL, WebGL and often Vulkan.
+- **Godot:** a free, open-source game engine.
+- **Gradient:** the direction and rate of fastest increase.
+- **Gradient noise:** noise from random slopes at grid points; Perlin's idea.
+
+### H
+
+- **Half vector:** the direction halfway between light and viewer.
+- **Halton sequence:** evenly spread sample points.
+- **Hash:** a function that scrambles input into a random-looking number.
+- **HDR (High Dynamic Range):** values or displays that go beyond ordinary white.
+- **HDR10:** an HDR video format using PQ, 10 bits and BT.2020.
+- **Headroom:** how far above white a display can go right now.
+- **HLG (Hybrid Log-Gamma):** a relative HDR signal designed for broadcast.
+- **HLSL (High-Level Shading Language):** Microsoft's shading language.
+
+### I
+
+- **IBL (Image-Based Lighting):** using a picture of the surroundings as the light.
+- **IGN (Interleaved Gradient Noise):** a one-line dither pattern.
+- **Index of refraction:** how much a material bends light; sets F0.
+- **Interpolation:** blending values between vertices, or between any two points.
+- **Irradiance map:** a fully blurred environment map for diffuse light.
+- **ITU:** the UN agency that publishes broadcast standards.
+
+### J, K, L
+
+- **Jitter:** a small shift, per pixel or per frame, that turns patterns into noise.
+- **Khronos:** the industry group behind Vulkan, OpenGL, WebGL, glTF and more.
+- **Khronos PBR Neutral:** a tone mapper that keeps product colors faithful.
+- **Lambertian:** perfectly matte; equally bright from all angles.
+- **Linear light:** values proportional to actual light.
+- **Luminance:** perceived brightness of a color, computed from linear values.
+
+### M
+
+- **Magnification, minification:** a texel covering many pixels, or a pixel covering many texels.
+- **Mesh:** a surface made of connected triangles.
+- **Mesh shader:** a compute-like stage that outputs small batches of triangles.
+- **Metal, MSL (Metal Shading Language):** Apple's graphics API and its language.
+- **MetalFX:** Apple's upscaling framework.
+- **Metallic:** a PBR input: metal or not.
+- **Microfacet:** a tiny mirror too small to see, in the model of rough surfaces.
+- **Mipmap:** a stack of smaller, averaged copies of a texture.
+- **ModernGL:** a Python package for OpenGL.
+- **Motion vector:** how far a pixel's content moved since the last frame.
+- **MSAA (Multisample Anti-Aliasing):** several coverage samples per pixel, shaded once.
+- **Multiple scattering:** light bouncing between microfacets more than once before it leaves.
+
+### N
+
+- **NaN (Not a Number):** the result of invalid math; spreads to everything it touches.
+- **Nit:** one candela per square meter, a unit of brightness.
+- **Normal:** the direction a surface faces.
+- **Normal map:** a texture of directions that fakes small bumps.
+- **Nsight Graphics:** NVIDIA's graphics debugger and profiler.
+
+### O
+
+- **Octave:** one layer of noise in fBm.
+- **OpenGL:** a long-lived cross-platform graphics API; deprecated on Apple systems.
+- **Order-independent transparency (OIT):** methods for blending without sorting.
+- **Overdraw:** shading the same pixel several times.
+
+### P
+
+- **Parallax mapping:** shifting texture coordinates by a height map to suggest depth.
+- **Pass:** one drawing step that writes to a target.
+- **Path tracing:** following light through many random bounces.
+- **PBR (Physically Based Rendering):** materials and lights that follow physical rules.
+- **PCF (Percentage-Closer Filtering):** averaging several shadow tests for soft edges.
+- **PCG:** a family of random number generators.
+- **PCSS (Percentage-Closer Soft Shadows):** PCF whose width grows with distance from the blocker.
+- **Peter panning:** shadows detached from objects by too much bias.
+- **Photosensitive epilepsy:** epilepsy in which light or patterns can trigger seizures.
+- **PIX:** Microsoft's Direct3D 12 debugger and profiler.
+- **Post-processing:** effects applied to the finished image.
+- **PQ (Perceptual Quantizer):** an absolute HDR signal up to 10,000 nits; standard ST 2084.
+- **Premultiplied alpha:** color already multiplied by its alpha.
+- **Preprocessor:** the step that handles `#if` and `#define` before compiling.
+
+### Q, R
+
+- **Race condition:** a result that depends on which thread gets there first.
+- **Radeon GPU Profiler (RGP):** AMD's low-level profiler.
+- **Rasterizer:** the hardware that turns triangles into pixels.
+- **Ray:** a starting point and a direction.
+- **Ray marching:** walking along a ray in steps.
+- **Ray query:** firing a ray from any shader and getting the answer inline.
+- **Ray tracing:** finding what a ray hits, usually among triangles.
+- **Reference white:** the brightness meant for paper and text in an HDR picture.
+- **Reflection probe:** an environment map captured at one spot.
+- **Reinhard:** the tone curve x / (1 + x) and its extensions.
+- **RenderDoc:** a free, open-source frame debugger.
+- **RenderMan:** Pixar's renderer and its interface.
+- **Render target:** the texture or screen a pass writes to.
+- **Reprojection:** finding where a pixel was in an earlier frame.
+- **Roughness:** how scattered a surface's microfacets are.
+
+### S
+
+- **Sampler:** the settings for reading a texture: filter and wrap.
+- **Schlick's approximation:** the common one-line Fresnel formula.
+- **Screen-space reflections (SSR):** reflections found by marching the depth buffer.
+- **scRGB:** a linear floating-point color space used for HDR on Windows.
+- **SDF (Signed Distance Field):** a function giving distance to a shape, negative inside.
+- **Semantic:** an HLSL tag saying what a value is for.
+- **Separable filter:** a 2D filter that splits into two 1D passes.
+- **Shader:** a program that runs on the GPU, usually for vertices or pixels.
+- **Shader Model:** the version number of HLSL's feature set.
+- **Shader variant:** one compiled version of a shader with particular switches set.
+- **Shadertoy:** a website for writing and sharing pixel shaders.
+- **Shadow acne:** stripes from a surface shadowing itself.
+- **Shadow map:** a depth picture taken from the light.
+- **Slang:** an open-source shading language that compiles to several others.
+- **SMAA (Subpixel Morphological Anti-Aliasing):** a refined edge-smoothing filter.
+- **Smooth minimum:** a `min` with a rounded blend, for melting shapes together.
+- **Spector.js:** a WebGL frame debugger.
+- **Specular:** mirror-like reflection; the highlight.
+- **Sphere tracing:** ray marching with steps taken from a distance field.
+- **Spherical harmonics:** a compact way to store smooth lighting in all directions.
+- **SPIR-V:** the binary shader format that Vulkan reads.
+- **Split-sum approximation:** splitting image-based specular into two lookups.
+- **sRGB:** the standard color space and curve for ordinary images.
+- **SSAO (Screen-Space Ambient Occlusion):** occlusion estimated from the depth buffer.
+- **Stop:** a doubling or halving of exposure.
+- **Stream function:** a field whose contour lines are the paths of a flow.
+- **Supersampling:** taking several full samples per pixel and averaging.
+- **Swizzle:** picking vector components in any order, as in `p.yx`.
+
+### T
+
+- **TAA (Temporal Anti-Aliasing):** smoothing by averaging over frames.
+- **Tangent:** the direction of increasing u on a surface.
+- **Technical artist:** someone who works between art and programming.
+- **Tessellation:** splitting triangles more finely on the GPU.
+- **Texel:** a pixel of a texture.
+- **Tone mapping:** squeezing a wide brightness range onto a display.
+- **Trilinear filtering:** blending between two mip levels.
+
+### U, V, W
+
+- **Uniform:** a value from the app that's the same for a whole draw.
+- **Unity, Unreal Engine:** two widely used commercial game engines.
+- **Upscaling (temporal):** building a large image from several smaller frames.
+- **uv:** a fast Python package and script runner.
+- **UV coordinates:** positions on a texture, from 0 to 1.
+- **Validation layer:** an optional checker for graphics API mistakes.
+- **Value noise:** noise from random heights at grid points.
+- **Varying:** an old name for an interpolated value.
+- **Vertex shader:** the program that places each mesh corner.
+- **Vignette:** darkening toward the corners.
+- **Vulkan:** Khronos's low-level, cross-platform graphics API.
+- **W3C:** the group that publishes web standards.
+- **WCAG (Web Content Accessibility Guidelines):** the web's accessibility standard.
+- **WebGL:** the browser version of OpenGL ES.
+- **WebGPU:** the modern browser graphics and compute API.
+- **WebGPU Inspector:** a browser extension for debugging WebGPU.
+- **wgpu:** a WebGPU implementation in Rust; `wgpu-py` is its Python package.
+- **WGSL (WebGPU Shading Language):** WebGPU's language.
+- **Workgroup:** a block of compute threads that can share memory.
+
+### X, Z
+
+- **Xcode:** Apple's development tool, with a Metal debugger built in.
+- **XeSS (Xe Super Sampling):** Intel's upscaler.
+- **Z-fighting:** flicker where two surfaces have nearly equal depth.
+
+## Appendix C: Where to Learn More
+
+### Start Here
+
+- **The Book of Shaders**, by Patricio Gonzalez Vivo and Jen Lowe. Free online, gentle and beautiful. Unfinished, and still the best first stop for 2D.
+- **LearnOpenGL**, by Joey de Vries. Free. The clearest walk through lighting, shadows, PBR and IBL with full code.
+- **WebGL2 Fundamentals** and **WebGPU Fundamentals**. Free sites that explain the app side line by line.
+
+### Books
+
+- ***Real-Time Rendering***, 4th edition (2018), by Akenine-Möller, Haines, Hoffman and others. The reference. Read a chapter when you need it.
+- ***Physically Based Rendering***, by Pharr, Jakob and Humphreys. Free online. How film-style renderers work, with every line of code explained.
+- ***Ray Tracing in One Weekend***, by Peter Shirley and others. Free online. Exactly what it says.
+- ***GPU Gems***, volumes 1 to 3. Free on NVIDIA's site. Old, with plenty of ideas that still hold up.
+
+### Official Docs
+
+- **The WGSL and WebGPU specifications** at the W3C, and **MDN** for browser support.
+- **Microsoft's HLSL documentation**, including its guide to HDR output with DirectX.
+- **Apple's *Metal Shading Language Specification*** (PDF) and the Metal sample code.
+- **The Khronos GLSL reference pages.** Check the version at the top of the page.
+- **WCAG 2.2**, "Understanding Success Criterion 2.3.1," for the flash rules in full.
+
+### Going Deeper
+
+- **Inigo Quilez's articles** at iquilezles.org. The place to go for distance functions, smooth minimums and noise. Read the math, then write your own code.
+- **Google's Filament documentation**, *Physically Based Rendering in Filament*. The best free explanation of a production material model.
+- **The SIGGRAPH "Physically Based Shading" course notes.** Studios explaining what they shipped.
+- **Graphics Programming Weekly**, by Jendrik Illner. A free roundup of new articles.
+
+### Video
+
+- **The Art of Code**, for building shaders line by line from nothing.
+- **Freya Holmér**, for shader basics and the math of curves and vectors.
+- **Sebastian Lague** and **Acerola**, for longer projects with good humor.
+- **SimonDev**, for how games do things and why.
+
+### Communities
+
+- **Shadertoy**, to look, play and learn. Mind the licenses.
+- **r/GraphicsProgramming** and **r/shaders** on Reddit.
+- **The Graphics Programming Discord.** Active, patient, and used to beginners' black screens.
+
+### Other Pro Enough Guides
+
+- ***3D Math & Transformations*** for cameras, matrices and tangent space. ***Modern GPU Design*** for what the hardware does with your code. ***3D Modeling*** for making the meshes, UVs and textures. ***Game Development*** for the rest of the game. ***Signal Processing*** for why sampling and blurring work. ***Trigonometry***, ***Linear Algebra*** and ***Calculus*** for the foundations. All at proenough.com/guides.
+
+## Appendix D: Answers to the Try It Yourself Problems
+
+Open-ended exercises have a note on what to look for.
+
+**§1.** 32 squares. By symmetry, count one quarter: squares at offsets (0.5, 0.5), (0.5, 1.5), (0.5, 2.5), (1.5, 0.5), (1.5, 1.5), (1.5, 2.5), (2.5, 0.5) and (2.5, 1.5) pass. That's 8, times 4. The offset (2.5, 2.5) gives 12.5, which is too big.
+
+**§2.** GLSL compilers notice a missing semicolon only when the next line starts, so the reported line is often the one *after* your mistake.
+
+**§3.** ID 0: p = (0, 0), position (-1, -1). ID 1: p = (2, 0), position (3, -1). ID 2: p = (0, 2), position (-1, 3). The triangle's area is 4 × 4 / 2 = 8, and the screen's is 2 × 2 = 4, so half of it is on screen. The rest is clipped, at no cost to you.
+
+**§4.** WGSL: `let c = mix(a, b, x - 2.0 * floor(x / 2.0));`. HLSL: `float3 c = lerp(a, b, x - 2.0 * floor(x / 2.0));`. For x = -0.5, GLSL's `mod` gives 1.5, while `%` and `fmod` give -0.5.
+
+**§5.** Center (0, 0), top right (1.78, 1), bottom left (-1.78, -1). Yes, the cells are square, because both axes were divided by the height.
+
+**§6.** The fixed line is `float rim = 1.0 - smoothstep(0.03, 0.05, abs(length(local) - radius));`. The values: 0.5; 0.15625, since 3(0.0625) - 2(0.015625); 0.75, since `fract` subtracts the floor, which is -1; and 1, since `step` includes the edge.
+
+**§7.** (5, 5): the excess is (3, 4), so 5. (0, 3): 2. (1, 0): the nearest walls are 1 away, so -1. A crescent is `max(sdCircle(p, 0.5), -sdCircle(p - vec2(0.2, 0.1), 0.45))`. An outline 0.02 wide in total is `abs(d) - 0.01`.
+
+**§8.** With `step`, the hull's curve turns into stairs. With `aa` times 10, the edge is about ten pixels soft. So `aa` is the width of the edge, measured in pixels.
+
+**§9.** At 0 it's plain fBm; near 1 it starts to swirl; by 8 it's torn into fine scraps. The sum is 0.5 + 0.25 + 0.125 + 0.0625 + 0.03125 = 0.96875. Real values rarely get close to it.
+
+**§10.** Averaging the stored values gives 0.5, which emits 21 percent of full light. Averaging the light gives 50 percent, stored as 0.735, or code 188. The second matches the checkerboard, since half of its area really is emitting full light.
+
+**§11.** f(1) = 0.53, f(2) = 0.75, f(4) = 1. The orange has a luminance of 1.95, which maps to 0.74. All channels scale by 0.38, giving (1.52, 0.57, 0.15). Red is still above 1. The final pass clamps it, or, better, fades the color a little toward white.
+
+**§12.** White: 200 / 80 = 2.5. Spark: 800 / 80 = 10. For 5.0 with headroom 1: the room is 0.2 and the excess 4.2, so 0.8 + 0.2 × 4.2 / 4.4 = 0.99. With headroom 4: 0.8 + 3.2 × 4.2 / 7.4 = 2.62.
+
+**§13.** There are 16 steps over 1,600 pixels, so each band is 100 pixels wide. A 10-bit display has about four times as many levels, so about 25 pixels, and each step is a quarter as tall.
+
+**§14.** The steepest slope is amplitude × 2π / wavelength = 0.38 × 0.698 = 0.27, about 15 degrees. The speed is √(9.81 / 0.698) = 3.75 m/s. You need at least two cells per wave to show anything, so 1 m is the limit. Four to eight cells, 2 to 4 m, look smooth.
+
+**§15.** Each level halves the size, and 2⁴ = 16, so level 4, which is 64 by 64. The stack has 11 levels, from 1024 down to 1.
+
+**§16.** The second spot is √8 = 2.83 m away, so distance alone gives 4 / 8 = one half. The light arrives at 45 degrees, for another factor of 0.707. Together, 0.35 as much light.
+
+**§17.** Water 0.020, glass 0.040, diamond 0.17. Water at 80 degrees: 0.02 + 0.98 × 0.826⁵ = 0.40.
+
+**§18.** All dot products are 1. For roughness 0.3, alpha is 0.09 and D = 1 / (π × 0.0081) = 39.3. The visibility term is 0.25, F is 0.04, and the result is 0.39. For roughness 0.6, alpha is 0.36, D is 2.46, and the result is 0.025. That's 16 times dimmer, because doubling roughness multiplies alpha by 4, and D's peak goes as one over alpha squared.
+
+**§19.** (0.5, 0, 0.86): it leans 30 degrees toward +u. The second decodes to (0, 0, 1). But 8 bits can't store 0.5: code 128 is 0.50196, which decodes to 0.004. So "straight up" is off by about a third of a degree. Nobody will notice, except on a perfect mirror.
+
+**§20.** Levels 0, 3.5 (a blend of 3 and 4) and 7. The automatic choice depends only on how fast the reflection direction changes on screen. It knows nothing about roughness, so everything would look like a mirror.
+
+**§21.** 60 / 2,048 = 2.9 cm. Try about three texels, or 9 cm. The near cascade covers a sixth of the width, so texels are 6 times smaller: about 5 mm.
+
+**§22.** Smoke behind flame: smoke first gives (0.5, 0.5, 0.5). Then the flame: 0.25 × (1, 0.4, 0) + 0.75 × 0.5 = (0.63, 0.48, 0.38). Flame behind smoke: the flame gives (1, 0.85, 0.75), then half of that is (0.5, 0.43, 0.38). The first is a warmer and brighter orange, because nothing dims the flame.
+
+**§23.** Half the view is the angle whose tangent is 1 / 2.1, or 25.5 degrees. Double it: 50.9. For 90 degrees you need a tangent of 1, so a zoom of 1. From 1.5 m, the tower looms and the sea turns into a thin strip.
+
+**§24.** The first distance is 5 - 1 = 4, so x = 4, which is exactly on the circle: one step. In the near miss, x goes 0, 4.11, 4.49, 4.66, 4.76. The steps are 4.11, 0.38, 0.17 and 0.11, shrinking as the ray squeezes past. Near misses cost the most.
+
+**§25.** Open-ended. If your new shape is cut or full of holes, its distance is probably too large somewhere. Check any scaling.
+
+**§26.** Two or three: the sun's direction, its color, and the ambient colors. The sky, which comes in Section 27, has to agree with them.
+
+**§27.** 5 m, 57 m and 286 m. Between 5 degrees and 1 degree, a small slice of the picture covers over 200 m of sea. Each pixel there holds many waves, so the honest answer is their average, which is nearly flat.
+
+**§28.** ln 2 / 0.0075 = 92 m. For 30 m, the density is 0.023. The answer to the last part depends on your eye, but the lamp always outlasts the house, because it starts out many times brighter.
+
+**§29.** With a clamp, the lamp and windows turn flat white, the tower's lit bands lose their shading, and the orange sky gets harsher. At exposure 1.0 it's nearly night, and detail in the rock and sea sinks away. At 4.0 the sky and fog go pale, and the windows barely stand out from the wall. The lamp changes least, because it's near white in all of them.
+
+**§30.** Open-ended. Save a render of each stage. You'll want them.
+
+**§31.** 0.1 × 0.9¹⁰ = 3.5 percent for that one frame. All frames older than ten together still make up 0.9¹¹, or 31 percent. The equivalent is (2 - 0.1) / 0.1 = 19 plain frames.
+
+**§32.** 240 by 135 groups. This size divides evenly, but most don't: at 1,366 wide you'd launch 171 groups, or 1,368 columns, and two of them would be off the edge.
+
+**§33.** Forward: 2 million × 3 × 100 = 600 million. Deferred: 2 million × 100 = 200 million. Clustered: 2 million × 5 = 10 million. The surprise is that plain deferred is still 20 times worse than clustered. Short light lists matter more than when you do the lighting, so real deferred renderers use them too.
+
+**§34.** (2,560 / 3,840)² = 44 percent. The bias is log2(0.667) = -0.58. With no motion vectors, the flag is blended with where it *wasn't*, so it smears or looks soft while the pole stays sharp.
+
+**§35.** (1/60) / (1/128) = 2.1 steps per frame, so the motion is visibly uneven. In 16 bits, steps are 1/64 up to 32, and 1/32 after that. So it goes past 1/60 after 32 seconds.
+
+**§36.** Probably not. The viewer shows the time *between* frames, and the browser waits for the display, so a fast GPU sticks at 16.7 ms (60 Hz) or 8.3 ms (120 Hz) either way. Only when the GPU can't keep up does resolution show in that number. To time the shader itself, use `bench.py`. With 12 steps the beam gets grainier.
+
+**§37.** Orange beyond 100 m: the far sea. Dark blue for anything nearer than 30 m: the water at the bottom. The sky is orange too, because `render` sets `t` to `FAR`, 400 m, when a ray hits nothing. That's what lets fog cover the sky properly. If the raw -1 from `march` had leaked through, the sky would be blue.
+
+**§38.** 40 / 2π = 6.4 full cycles per second, each one a flash. The screen swings from 0 to 1 over its whole area. It fails. For one per second or less, the multiplier must be no more than 2π = 6.28.
+
+**§39.** (a) `mediump` time. Force `highp`, or wrap the time to a few seconds, and see whether it stops. (b) A NaN from normalizing a zero vector: the camera's direction and "up" are parallel, so their cross product is zero. Use `debugView` before the blur. (c) sRGB encoded twice. Remove the encode from the shader and see whether it looks right.
+
+**§40.** Your lines should look like Section 5's `toCentered`, Section 7's `sdCircle` with a radius such as `0.5 + 0.05 * sin(u_time)`, Section 8's `coverage`, and an `exp` glow. If you used `step`, zoom in on the edge.

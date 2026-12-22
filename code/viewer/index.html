@@ -96,7 +96,7 @@ function pass(program, dst, uniforms) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
-let programs = null, targets = null, time = 2, last = 0, frame = 0, dirty = true;
+let programs = null, targets = null, time = 2, last = 0, frame = 0, smooth = 16, dirty = true;
 let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;   // respect the system setting
 $("play").textContent = playing ? "Pause" : "Play";
 
@@ -129,6 +129,7 @@ function draw(now) {
   requestAnimationFrame(draw);
   resize();
   const dt = Math.min((now - last) / 1000, 0.1);
+  smooth += (dt * 1000 - smooth) * 0.05;                   // average time between frames
   last = now;
   if (playing) time += dt;
   if (!programs || !(playing || dirty)) return;
@@ -143,7 +144,7 @@ function draw(now) {
     pass(programs.composite, null, { u_scene: scene, u_bloom: a, u_exposure: 1.9,
                                      u_bloomAmount: six ? 0.4 : 0, u_vignette: six ? 0.4 : 0 });
   } else pass(programs.main, null, u);
-  $("stats").textContent = `${canvas.width}×${canvas.height}, t = ${time.toFixed(1)} s`;
+  $("stats").textContent = `${canvas.width}×${canvas.height}, t = ${time.toFixed(1)} s, a frame every ${smooth.toFixed(1)} ms`;
 }
 
 $("pick").onchange = $("reload").onclick = reload;
