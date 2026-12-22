@@ -1,0 +1,156 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shader viewer</title>
+<style>
+  body { margin: 0; font: 15px/1.4 system-ui, sans-serif; background: #0f172a; color: #f8fafc; }
+  header { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; padding: .6rem 1rem; }
+  canvas { display: block; width: 100%; max-width: 1200px; aspect-ratio: 16 / 9; margin: 0 auto; }
+  pre { margin: 1rem auto; max-width: 1200px; padding: 0 1rem; white-space: pre-wrap; color: #fdba74; }
+  button, select, input { font: inherit; }
+</style>
+<header>
+  <label>Shader <select id="pick">
+    <option>lighthouse</option><option>hello</option><option>buoy</option>
+    <option>noise</option><option>gamma</option><option>spheres</option>
+  </select></label>
+  <label>Stage <input id="stage" type="range" min="1" max="6" value="6"> <output id="stageOut">6</output></label>
+  <label>Resolution <select id="scale"><option>1</option><option selected>0.75</option><option>0.5</option></select></label>
+  <button id="play">Pause</button>
+  <button id="reload">Reload shader</button>
+  <span id="stats"></span>
+</header>
+<canvas id="view"></canvas>
+<pre id="log"></pre>
+<script type="module">
+const $ = id => document.getElementById(id);
+const canvas = $("view");
+const gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
+if (!gl) throw $("log").textContent = "This browser has no WebGL 2.";
+const canFloat = gl.getExtension("EXT_color_buffer_float");
+gl.bindVertexArray(gl.createVertexArray());
+
+const VERT = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+async function fetchText(name) {
+  const r = await fetch(`../glsl/${name}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+  return r.text();
+}
+
+async function build(name, defines = {}) {
+  let src = await fetchText(name);
+  for (const [line, file] of [...src.matchAll(/#include "([^"]+)"/g)])
+    src = src.replace(line, await fetchText(file));
+  const extra = Object.entries(defines).map(([k, v]) => `#define ${k} ${v}\n`).join("");
+  src = src.replace("#version 300 es\n", "#version 300 es\n" + extra);
+  const program = gl.createProgram();
+  for (const [type, text] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, src]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, text);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(s);
+      const n = +(/\d+:(\d+)/.exec(log)?.[1] ?? 1);        // "ERROR: 0:42: ..." means line 42
+      const lines = text.split("\n").slice(Math.max(n - 3, 0), n + 2);
+      throw new Error(`${name}\n${log}\n${lines.map((l, i) => `${Math.max(n - 3, 0) + i + 1}: ${l}`).join("\n")}`);
+    }
+    gl.attachShader(program, s);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  return program;
+}
+
+function target(w, h) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, w, h);
+  for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.LINEAR);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  return { tex, fbo, w, h };
+}
+
+// Draw one full-screen pass into 'dst' (null means the canvas).
+function pass(program, dst, uniforms) {
+  const w = dst?.w ?? canvas.width, h = dst?.h ?? canvas.height;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, dst?.fbo ?? null);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(program);
+  let unit = 0;
+  for (const [name, v] of Object.entries({ u_resolution: [w, h], ...uniforms })) {
+    const at = gl.getUniformLocation(program, name);
+    if (!at) continue;                                     // unused uniforms vanish
+    if (v?.tex) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, v.tex); gl.uniform1i(at, unit++); }
+    else if (Array.isArray(v)) gl.uniform2fv(at, v);
+    else if (name === "u_frame" || name === "u_showField" || name === "u_model") gl.uniform1i(at, v);
+    else gl.uniform1f(at, v);
+  }
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+let programs = null, targets = null, time = 2, last = 0, frame = 0, dirty = true;
+let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;   // respect the system setting
+$("play").textContent = playing ? "Pause" : "Play";
+
+async function reload() {
+  const name = $("pick").value;
+  try {
+    const next = { main: await build(`${name}.frag`, name === "lighthouse" ? { STAGE: $("stage").value } : {}) };
+    if (name === "lighthouse") {
+      if (!canFloat) throw new Error("This GPU can't render to float textures.");
+      for (const p of ["bright", "blur", "composite"]) next[p] = await build(`${p}.frag`);
+    }
+    programs = next;
+    $("log").textContent = "";
+  } catch (e) { $("log").textContent = e.message; }        // keep the last good shader running
+  dirty = true;
+}
+
+function resize() {
+  const s = +$("scale").value * Math.min(devicePixelRatio, 2);
+  const w = Math.round(canvas.clientWidth * s), h = Math.round(canvas.clientHeight * s);
+  if (canvas.width === w && canvas.height === h && targets) return;
+  canvas.width = w; canvas.height = h;
+  for (const t of Object.values(targets ?? {})) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
+  const hw = Math.max(w >> 1, 1), hh = Math.max(h >> 1, 1);
+  targets = canFloat ? { scene: target(w, h), a: target(hw, hh), b: target(hw, hh) } : {};
+  dirty = true;
+}
+
+function draw(now) {
+  requestAnimationFrame(draw);
+  resize();
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  if (playing) time += dt;
+  if (!programs || !(playing || dirty)) return;
+  dirty = false;
+  const u = { u_time: time, u_frame: frame++, u_jitter: [0, 0], u_showField: 0, u_model: 1 };
+  if (programs.composite) {
+    const { scene, a, b } = targets, six = +$("stage").value === 6;
+    pass(programs.main, scene, u);
+    pass(programs.bright, a, { u_source: scene, u_threshold: 1 });
+    pass(programs.blur, b, { u_source: a, u_direction: [1, 0], u_sigma: a.h / 45 });
+    pass(programs.blur, a, { u_source: b, u_direction: [0, 1], u_sigma: a.h / 45 });
+    pass(programs.composite, null, { u_scene: scene, u_bloom: a, u_exposure: 1.9,
+                                     u_bloomAmount: six ? 0.4 : 0, u_vignette: six ? 0.4 : 0 });
+  } else pass(programs.main, null, u);
+  $("stats").textContent = `${canvas.width}×${canvas.height}, t = ${time.toFixed(1)} s`;
+}
+
+$("pick").onchange = $("reload").onclick = reload;
+$("stage").oninput = () => { $("stageOut").textContent = $("stage").value; reload(); };
+$("play").onclick = () => { playing = !playing; $("play").textContent = playing ? "Pause" : "Play"; };
+$("scale").onchange = () => { dirty = true; };
+if (location.hash) $("pick").value = location.hash.slice(1);
+await reload();
+requestAnimationFrame(draw);
+</script>

@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compute particles (WebGPU)</title>
+<style>
+  body { margin: 0; font: 15px/1.4 system-ui, sans-serif; background: #0f172a; color: #f8fafc; }
+  canvas { display: block; width: 100%; max-width: 1200px; aspect-ratio: 2; margin: 0 auto; }
+  p { padding: .6rem 1rem; margin: 0; } button { font: inherit; } #log { color: #fdba74; white-space: pre-wrap; }
+</style>
+<p><button id="play">Pause</button> <span id="stats"></span></p>
+<canvas id="view" width="960" height="480"></canvas>
+<p id="log"></p>
+<script type="module">
+const $ = id => document.getElementById(id);
+const fail = text => { $("log").textContent = text; throw new Error(text); };
+const adapter = await navigator.gpu?.requestAdapter();
+if (!adapter) fail("No WebGPU here. Try a current Chrome, Edge or Safari, served from localhost or https.");
+const device = await adapter.requestDevice();
+device.addEventListener("uncapturederror", e => { $("log").textContent = e.error.message; });
+
+const code = await (await fetch("../wgsl/current.wgsl")).text();
+const module = device.createShaderModule({ code });
+for (const m of (await module.getCompilationInfo()).messages)
+  if (m.type === "error") fail(`line ${m.lineNum}: ${m.message}`);
+
+const canvas = $("view"), context = canvas.getContext("webgpu");
+const format = navigator.gpu.getPreferredCanvasFormat();
+context.configure({ device, format, viewFormats: [format + "-srgb"] });   // encode sRGB for us
+
+const COUNT = 100_000, W = canvas.width, H = canvas.height;
+const { UNIFORM, STORAGE, COPY_DST } = GPUBufferUsage;
+const params = device.createBuffer({ size: 32, usage: UNIFORM | COPY_DST });
+const particles = device.createBuffer({ size: COUNT * 16, usage: STORAGE });
+const cells = device.createBuffer({ size: W * H * 4, usage: STORAGE });
+
+const layout = device.createBindGroupLayout({ entries: ["uniform", "storage", "storage"].map(
+  (type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+const bind = device.createBindGroup({ layout, entries: [params, particles, cells].map(
+  (buffer, binding) => ({ binding, resource: { buffer } })) });
+const compute = entryPoint => device.createComputePipeline({
+  layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module, entryPoint } });
+const [start, clear, move] = ["cs_start", "cs_clear", "cs_move"].map(compute);
+const show = device.createRenderPipeline({ layout: "auto", vertex: { module, entryPoint: "vs_full" },
+  fragment: { module, entryPoint: "fs_show", targets: [{ format: format + "-srgb" }] } });
+const showBind = device.createBindGroup({ layout: show.getBindGroupLayout(0), entries: [
+  { binding: 0, resource: { buffer: params } }, { binding: 3, resource: { buffer: cells } }] });
+
+let step = 0, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+$("play").textContent = playing ? "Pause" : "Play";
+$("play").onclick = () => { playing = !playing; $("play").textContent = playing ? "Pause" : "Play"; };
+
+function frame() {
+  requestAnimationFrame(frame);
+  if (!playing && step > 0) return;
+  const data = new ArrayBuffer(32);
+  new Uint32Array(data).set([W, H, COUNT, step]);
+  new Float32Array(data).set([step / 60, 1 / 60, 8], 4);
+  device.queue.writeBuffer(params, 0, data);
+
+  const encoder = device.createCommandEncoder();
+  const c = encoder.beginComputePass();
+  c.setBindGroup(0, bind);
+  if (step === 0) { c.setPipeline(start); c.dispatchWorkgroups(Math.ceil(COUNT / 64)); }
+  c.setPipeline(clear); c.dispatchWorkgroups(Math.ceil(W * H / 64));
+  c.setPipeline(move);
+  for (let i = 0; i < 4; i++) c.dispatchWorkgroups(Math.ceil(COUNT / 64));   // short trails
+  c.end();
+  const view = context.getCurrentTexture().createView({ format: format + "-srgb" });
+  const r = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: "clear", storeOp: "store" }] });
+  r.setPipeline(show); r.setBindGroup(0, showBind); r.draw(3); r.end();
+  device.queue.submit([encoder.finish()]);
+  $("stats").textContent = `${COUNT.toLocaleString()} particles, frame ${++step}`;
+}
+frame();
+</script>
