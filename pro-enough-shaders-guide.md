@@ -878,7 +878,7 @@ One more thing about normals: if a model is stretched unevenly, its normals need
 - **The shadow pass has to move things too.** If the flag waves but its shadow doesn't, the depth-only vertex shader is missing the same displacement.
 - **Culling doesn't know.** Your engine skips objects whose bounding box is off screen. Displace a vertex outside the box and the object will vanish near the edge of the view.
 
-Two bigger tools exist for changing geometry on the GPU. **Tessellation** splits triangles more finely. **Mesh shaders** replace the whole front end with something like a compute shader that outputs small batches of triangles. WebGPU has neither yet, and you can go a long way without them.
+Two bigger tools exist for changing geometry on the GPU. **Tessellation** splits triangles more finely. **Mesh shaders** replace the whole front end with something like a compute shader that outputs small batches of triangles. WebGPU's core feature set has neither, and you can go a long way without them.
 
 > **Try It Yourself (5 mins):** A wave has a wavelength of 9 m and an amplitude of 0.38 m. What's its steepest slope? What's the fastest it can travel, by the formula in the listing? If your grid cells are 0.5 m wide, what's the shortest wave you'd dare to put in the vertex shader?
 
@@ -1291,4 +1291,489 @@ The price is hard edges and a performance cost, because the GPU can't be sure ab
 Glass also bends what's behind it. The usual cheat: copy the opaque scene to a texture, then sample it at an offset based on the glass's normal. Scale the offset down with distance, and use a blurrier mip level for frosted glass. It's completely fake, and people rarely notice.
 
 > **Try It Yourself (5 mins):** Behind is pure white, (1, 1, 1). Put 50 percent gray-black smoke over it (color 0, alpha 0.5), then a 25 percent orange flame (color (1, 0.4, 0), alpha 0.25). Compute the result with the smoke behind the flame, then with the flame behind the smoke. How different are they?
+
+## Part 4: The Gull Point Lighthouse
+
+### 23. The Brief, the Plan and the Camera
+
+Time to build something. Here's the brief, as a friend might give it to you:
+
+> "I want a quiet picture of a lighthouse on a rock, at dusk, with fog coming in. The lamp should glow. It should feel like the last light of the day."
+
+It's an invented place called Gull Point, and there are no meshes, no textures and no image files. The whole scene is one fragment shader of about 300 lines, plus three short ones for the finishing passes. Why do it this way? Everything's in one place. You can read the entire scene top to bottom, change a number, and see what happens.
+
+#### Plan in Stages You Can See
+
+The biggest mistake in a project like this is writing 300 lines and then pressing go. You get a black screen, and 300 suspects. Instead, plan stages that each produce a picture you can check.
+
+![Six renders of the lighthouse: a flat silhouette, a gray shaded model, a lit and painted version, one with sky and sea, one with fog and a light beam, and the finished picture with glow](figures/fig13_stages.jpg)
+
+*Figure 13. The six stages, all rendered by the same file with a different `STAGE` number.*
+
+| Stage | Adds | What it proves |
+| :--- | :--- | :--- |
+| 1 | Hit or miss | Camera and shapes are right |
+| 2 | Normals, one plain light | Surfaces are smooth and face outward |
+| 3 | Materials, shadow, occlusion | The light works |
+| 4 | Sky and sea | The mood works |
+| 5 | Fog and the beam | Depth |
+| 6 | Bloom, vignette | Finish |
+
+The switch is a **preprocessor** constant. `#if STAGE >= 5` includes the fog code or leaves it out *before* compiling, so an early stage costs nothing for code it doesn't use. Engines use the same idea to turn one shader into many versions, called **variants** or permutations. (They also suffer from it. Ten on-off switches make 1,024 variants to compile.)
+
+Open the viewer, choose `lighthouse`, and drag the Stage slider as you read.
+
+#### Pick Units and Stick to Them
+
+One unit is one meter. The tower is 18 m tall, the lamp sits 23.2 m above the sea, and the camera floats 49 m away and 5 m up, about the height of a boat's deck. Real units let you use real knowledge. You know how big a door is, and how far you can see in light fog.
+
+#### The Camera
+
+In a pixel shader, a camera is two vectors per pixel: a **ray origin** `ro`, where the eye is, and a **ray direction** `rd`, where this pixel looks.
+
+```glsl
+vec3 cameraRay(vec2 uv, vec3 ro, vec3 target, float zoom) {
+    vec3 forward = normalize(target - ro);
+    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(right, forward);
+    return normalize(uv.x * right + uv.y * up + zoom * forward);
+}
+```
+
+Here `uv` is the centered coordinate from Section 5. A larger `zoom` pushes the imaginary film away from the eye, which narrows the view. The lighthouse uses 2.1, which works out to a vertical field of view of about 51 degrees. That's roughly a normal lens, wide enough for sky and calm enough not to distort the tower.
+
+> **Try It Yourself (5 mins):** Show that a zoom of 2.1 gives about 51 degrees from top to bottom. (`uv.y` runs from -1 to 1.) What zoom would give 90 degrees? Then find the `ro` line in `lighthouse.frag`, move the camera down to 1.5 m, and see how the mood changes.
+
+### 24. Ray Marching the Silhouette
+
+We have a ray and a scene described by a distance function. How do we find where they meet? With **sphere tracing**, the most satisfying algorithm in graphics.
+
+Ask the distance function how far the nearest surface is. Say it's 3 m. You don't know in which direction, but you know there's *nothing* within 3 m. So you can safely walk 3 m along your ray. Ask again. Walk that far. As you near a surface the steps get tiny, and when they're small enough, you've arrived.
+
+![Left: a ray advancing in circles that shrink as it passes one obstacle and stops at the next. Right: the lighthouse scene colored by number of steps, brightest around the edges of the rock](figures/fig12_march.jpg)
+
+*Figure 14. Left: each circle is the safe distance at that point. Right: where the steps go. Brighter means more steps.*
+
+```glsl
+float march(vec3 ro, vec3 rd, float tMax, int steps, out int material) {
+    float t = 0.05;
+    for (int i = 0; i < steps; i++) {
+        float d = mapScene(ro + rd * t, material);
+        if (d < 0.0008 * t) return t;                    // about a pixel wide
+        t += d;
+        if (t > tMax) break;
+    }
+    material = 0;
+    return -1.0;
+}
+```
+
+The stopping distance grows with `t`. Something 100 m away doesn't need millimeter accuracy when a pixel there covers several centimeters.
+
+The picture on the right shows the cost. Flat sky and direct hits are cheap. The bright rim is where rays *just miss* the rock. They creep along beside it, taking dozens of tiny steps, and then get away. On average a pixel takes 22 steps, and the worst takes 141.
+
+#### Stage 1: The Blockout
+
+`mapScene` returns the distance to the nearest thing, and which material it is. Start with three crude shapes: a stretched sphere for the rock, a tapered cylinder for the tower, a box for the house. At stage 1 the shader prints white for a hit and dark for a miss.
+
+It's an ugly picture, and it's the most important one. Is the tower too fat? Is the rock too low? Fix the composition while it's still a silhouette. If a scene doesn't read in two tones, no amount of lighting will save it.
+
+#### The Rock, and a Necessary Lie
+
+The rock is three round shapes melted together with `smin`, roughened with noise:
+
+```glsl
+float sdRocks(vec3 p) {
+    float d = length((p - vec3(0.0, -1.5, 0.0)) / vec3(15.0, 5.2, 11.0)) - 1.0;
+    d *= 5.2;
+    d = smin(d, sdSphere(p - vec3(11.0, -2.2, 6.0), 4.6), 3.0);
+    d = smin(d, sdSphere(p - vec3(-13.0, -2.6, 4.0), 4.2), 3.0);
+    if (d < 2.0) {                                       // detail only up close
+        d += 1.1 * fbm(p.xz * 0.35 + p.y * 0.3, 4);
+        d += 0.25 * abs(gradientNoise(p.xy * 1.3 + p.z));
+    }
+    return d * 0.6;                                      // see Section 24
+}
+```
+
+Two things there deserve a word. The first two lines stretch a sphere into an ellipsoid by dividing space. That changes distances, so the result is multiplied by the *smallest* of the three radii. It underestimates in the other directions, which is safe.
+
+Then there's `* 0.6`. Adding noise to a distance breaks the promise that nothing is closer than `d`. The bumps might be. So we tell the marcher a smaller number, and it takes shorter, safer steps. How much smaller? I didn't have to guess, because it can be measured: march the scene once with a tiny tolerance and thousands of steps, then count the pixels where the fast version overshoots by more than 10 cm.
+
+| Factor | Pixels that overshoot (of 70,695) | Average steps |
+| :--- | ---: | ---: |
+| 1.0 | 32 | 15 |
+| 0.8 | 0 | 17 |
+| 0.6 | 0 | 22 |
+| 0.4 | 0 | 32 |
+
+From this camera 0.8 would do. The shader keeps 0.6 as a margin for other viewpoints and for shadow rays. When you see holes, specks or torn edges in a ray-marched surface, this factor is the first thing to lower.
+
+> **Try It Yourself (10 mins):** A ray starts at (0, 0) and travels along +x. There's one circle of radius 1 centered at (5, 0). List each position until you're within 0.01. Now move the circle to (5, 1.05), so the ray barely misses, and do the first four steps. What do you notice?
+
+### 25. Modeling With Distance, and Finding Normals
+
+#### The Tower
+
+Real lighthouses taper, which makes them steadier in wind and waves. A tapered cylinder is a cylinder whose radius depends on height:
+
+```glsl
+float sdTaper(vec3 p, float r0, float r1, float h) {
+    float t = clamp(p.y / h, 0.0, 1.0);
+    float side = length(p.xz) - mix(r0, r1, t);
+    float slant = h / sqrt(h * h + (r0 - r1) * (r0 - r1));
+    return max(side * slant, max(-p.y, p.y - h));
+}
+```
+
+`side` is measured horizontally, but the wall leans, so the true distance is a bit shorter. `slant` corrects for that. (It's the cosine of the lean angle. For the tower it's 0.999, so it hardly matters. For the pointed roof it's 0.67, and it matters a lot.)
+
+#### Repeat for Free
+
+The lamp room has eight vertical bars. We model *one* and fold space around the axis, the same `fract` idea as Section 6 but in angle:
+
+```glsl
+float lampBars(vec3 p) {
+    float angle = atan(p.z, p.x);
+    float bay = PI / 4.0;                                // eight window bars
+    float a = mod(angle + 0.5 * bay, bay) - 0.5 * bay;
+    vec2 bar = length(p.xz) * vec2(cos(a), sin(a)) - vec2(1.5, 0.0);
+    return max(length(bar) - 0.09, abs(p.y) - 1.7);
+}
+```
+
+Eight bars for the price of one. Change the 4.0 to 100.0 and you'd have two hundred, for the same price. This is the superpower of distance functions, and meshes have nothing like it.
+
+#### The House
+
+A box for the walls. The roof is two slopes, which `abs(q.z)` turns into one. A small box makes the chimney. Then `min` joins them. It takes six lines, and it's in the file as `sdHouse`.
+
+#### Stage 2: Where Does It Face?
+
+There's no mesh, so nobody hands us normals. But the distance function knows. If you step a little in the direction where distance grows fastest, you're moving straight away from the surface. That direction *is* the normal. It's the **gradient**, and you can measure it with a few extra samples:
+
+```glsl
+vec3 sceneNormal(vec3 p, float t) {
+    float e = 0.001 * max(t, 1.0);
+    vec2 k = vec2(1.0, -1.0);                            // four taps, not six
+    return normalize(k.xyy * mapScene(p + k.xyy * e) + k.yyx * mapScene(p + k.yyx * e) +
+                     k.yxy * mapScene(p + k.yxy * e) + k.xxx * mapScene(p + k.xxx * e));
+}
+```
+
+The obvious way takes six samples, one each way along x, y and z. Four, placed at the corners of a tetrahedron, give the same answer for less.
+
+The size of `e` matters. Too small, and rounding errors speckle the surface. Too large, and edges look melted. Growing it with distance works for the same reason as the marcher's tolerance: detail smaller than a pixel only turns into sparkle.
+
+Stage 2 lights the scene with one plain Lambert light and no color. Look for three things: smooth shading on the tower, crisp edges on the house, and nothing black that should face the light. Black patches usually mean a normal is pointing inward, or that rays have overshot.
+
+> [!TIP]
+> **Show the normal as a color when in doubt:** `return n * 0.5 + 0.5;`. Surfaces facing right look reddish, up looks greenish, toward the camera bluish. If you can't rely on telling those hues apart, show one component at a time as gray: `vec3(n.y * 0.5 + 0.5)`. Bright means up.
+
+> **Try It Yourself (10 mins):** Add a small dinghy pulled up on the rock, or a flagpole, or a second chimney. Add its distance to `mapScene` with a material you already have. Check it at stage 1 first, then at stage 2.
+
+### 26. Materials, Shadows and Occlusion
+
+Stage 3 makes it a place.
+
+#### Choosing Materials
+
+`mapScene` told us what we hit. The function `surface` turns that into the inputs for Section 18's PBR function: base color, metallic, roughness.
+
+- **The tower** has bands of white and deep blue. Bright against dark, so they read at any distance and to every kind of eye. A little stretched noise, `fbm(vec2(angle * 6.0, height * 0.5))`, makes faint vertical streaks, as if rain had been at the paint for years.
+- **The rock** is dark, with lighter patches. Near the waterline it gets darker and *smoother*. That's what wet means: water fills in the roughness, so less light scatters and more of it bounces like a mirror. One `smoothstep` on the height does it.
+- **The metal** gallery is dark, half-rough painted iron. I set `metallic` to 0.6. It's a cheat, since real materials are 0 or 1, and it stands in for chipped paint over iron.
+- **The glass** skips all of it and returns a bright warm color, (9.0, 6.6, 3.6). It's a light, not a surface.
+
+#### The Key Light
+
+At dusk, the sun is at the horizon. Its light is warm because it has crossed so much air, and it comes in nearly flat, only 8 degrees up here. The other light is the whole sky above: dim, blue, and from everywhere. Warm key, cool fill. That pairing carries most of the mood, and it takes three lines:
+
+```glsl
+vec3 duskLight(vec3 p, vec3 n, vec3 rd, vec3 base, float metallic, float rough, float t) {
+    vec3 col = shadePBR(n, -rd, SUN_DIR, base, metallic, rough)
+             * PI * SUN_COLOR * softShadow(p + n * 0.02 * max(1.0, 0.05 * t), SUN_DIR);
+    vec3 ambient = mix(vec3(0.05, 0.05, 0.07), vec3(0.17, 0.22, 0.38), 0.5 + 0.5 * n.y);
+    return col + ambient * base * occlusion(p, n);
+}
+```
+
+Notice that the ambient color comes from which way the surface faces. It's blue from above and dim gray from below. It's the simplest image-based lighting there is: an environment map with two colors.
+
+#### Soft Shadows From One Ray
+
+To see whether the sun reaches a point, march from that point toward the sun. If you hit something, it's in shadow. With a distance field you get a bonus. Along the way, you know how *close* you came to hitting something. A near miss means part of the sun is covered, so the shadow is soft there:
+
+```glsl
+float softShadow(vec3 p, vec3 l) {
+    float lit = 1.0;
+    float t = 0.1;
+    for (int i = 0; i < 40; i++) {
+        float d = mapScene(p + l * t);
+        lit = min(lit, 0.5 + 0.5 * d / (0.06 * t));      // how close did we pass?
+        if (lit <= 0.0 || t > 60.0) break;
+        t += clamp(d, 0.08, 4.0);
+    }
+    lit = max(lit, 0.0);
+    return lit * lit * (3.0 - 2.0 * lit);
+}
+```
+
+Dividing by `t` makes the shadow softer the farther it falls from whatever casts it, as in life. The 0.06 sets how wide the light is. The real sun would be about 0.005. A larger value suits hazy air.
+
+The ray starts slightly off the surface, along the normal. Start it exactly on the surface and it hits immediately. That's shadow acne again, by a different road.
+
+#### Occlusion
+
+For ambient occlusion, take five steps straight out from the surface. At each one, compare how far you've gone with how far the nearest thing is. In the open, the two match. In a crevice, the walls are closer than you've traveled, and the shortfall tells you how closed-in the spot is.
+
+This gives the dark creases in the rock and the soft line where the house meets the ground. Without it, objects look pasted on.
+
+#### The Little Lights
+
+The two windows are painted in `shade` by position: if you're on the front wall, and inside one of two rectangles, and not on a crossbar, add warm light. The lamp also spills a little light on everything nearby, with inverse-square falloff.
+
+Those windows are the smallest thing in the picture and do the most work. They say somebody's home.
+
+> **Try It Yourself (10 mins):** At stage 3, change `SUN_DIR` so the sun is 40 degrees up, and make `SUN_COLOR` nearly white. Then try a moonlit version: a dim blue sun and almost no ambient. How few numbers does it take to change the time of day?
+
+### 27. Sky and Sea
+
+#### A Sky From Three Colors
+
+A dusk sky is brightest and warmest at the horizon near the sun, cooler at the horizon opposite, and dark blue overhead. That's three colors and two blends:
+
+```glsl
+vec3 duskSky(vec3 rd) {
+    float up = max(rd.y, 0.0);
+    float toward = 0.5 + 0.5 * dot(normalize(rd.xz + 1e-4), normalize(SUN_DIR.xz));
+    vec3 zenith = vec3(0.020, 0.045, 0.13);
+    vec3 horizon = mix(vec3(0.10, 0.13, 0.24), vec3(1.05, 0.42, 0.17), toward * toward);
+    return mix(horizon, zenith, 1.0 - exp(-5.0 * up));
+}
+```
+
+`toward` is 1 when you face the sun's side and 0 when you face away. The `exp` makes the glow hug the horizon and fade quickly at first, then slowly, which is how thickness of air actually behaves. Look straight up and you see through a few kilometers of air. Look at the horizon and it's hundreds.
+
+Clouds are fBm on an imaginary flat ceiling. Dividing `rd.xz` by `rd.y` finds where your line of sight meets the ceiling, and that gives you perspective without any extra work: clouds shrink and crowd together toward the horizon. The added 0.12 stops them from squeezing to infinity.
+
+A real sky takes scattering physics. For a still, moody picture you don't need it. If you want a sun that moves through a full day, look up *atmospheric scattering* and precomputed sky models.
+
+#### The Sea Is a Plane
+
+Marching the sea would be slow and pointless. It's flat, so solve it: a ray from height `ro.y` going down at `rd.y` reaches zero after `-ro.y / rd.y`. That's one division. Mixing exact intersections with marched shapes is a big saving, and you should look for the chance every time.
+
+The waves are only in the normal. The function `seaNormal` takes the slope of some drifting fBm and tilts the normal by it, less and less with distance. That fading is anti-aliasing. Far out, each pixel covers many waves, and full-strength normals would turn the horizon into static.
+
+#### Water Is Mostly Fresnel
+
+Water has almost no color of its own here. It's a dark mirror. Section 17's formula decides how good a mirror:
+
+```glsl
+vec3 waterColor(vec3 rd, vec3 n, vec3 mirrored) {
+    float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(n, -rd), 0.0), 5.0);
+    vec3 water = vec3(0.006, 0.022, 0.032);
+    return mix(water, mirrored, fresnel);
+}
+```
+
+Near your feet you look down and see dark water. Toward the horizon you see sky. The shader gets that transition from one line of physics, and it's the difference between "sea" and "blue floor."
+
+`mirrored` is a second march, from the water along `reflect(rd, n)`. If it hits the tower, we shade it. If it doesn't, we use the sky. It gets only 48 steps and stops at 80 m, because the waves break the reflection up and nobody can check. The warm glitter under the lamp comes out of this by itself. Nobody placed it.
+
+One guard: a tilted wave can send a reflected ray down into the sea. `r.y = abs(r.y)` flips it back up. In real life that ray would hit another wave and probably bounce up too.
+
+> [!NOTE]
+> **Always cheat where the eye isn't looking.** Look for the thing in your scene that costs the most and matters the least. Halve its quality, and see whether you can tell. Then halve it again.
+
+> **Try It Yourself (5 mins):** From a camera 5 m up, how far away is the water you see when looking down 45 degrees? At 5 degrees? At 1 degree? Use those to explain why the far sea needs flatter normals.
+
+### 28. Fog and the Beam
+
+Fog is what turns stage 4's clean postcard into the picture in the brief. It has two jobs: hide the distance, and catch the light.
+
+#### Fog Is Multiplication, Repeated
+
+Each meter of fog lets through a fixed fraction of the light. After one meter you have 99 percent, after two, 99 percent of that. Repeated multiplication is an exponential, so the light that survives a distance $t$ is $e^{-\sigma t}$, where $\sigma$ is the density. It's called **Beer's law**. What's lost is replaced by the color of the fog itself:
+
+```glsl
+vec3 addFog(vec3 color, vec3 fogColor, float density, float t) {
+    float survives = exp(-density * t);
+    return mix(fogColor, color, survives);
+}
+```
+
+#### Fog That Lies Low
+
+Sea fog is thicker at the water and thins out with height. If density falls off as $e^{-fy}$, then adding it up along a slanted ray has an exact answer. You don't need to march:
+
+$$
+\text{depth} = \sigma\, e^{-f y_0}\; \frac{1 - e^{-f\, r_y t}}{f\, r_y}
+$$
+
+Here $y_0$ is the eye's height and $r_y$ is the ray's upward slope. For a level ray, the fraction becomes 0/0, and the right value is just $t$. The shader checks for that case:
+
+```glsl
+float fogAmount(vec3 ro, vec3 rd, float t) {
+    const float density = 0.0075, falloff = 0.075;
+    float k = falloff * rd.y;
+    float path = abs(k) < 1e-4 ? t : (1.0 - exp(-k * t)) / k;
+    return 1.0 - exp(-density * exp(-falloff * ro.y) * path);
+}
+```
+
+At the tower, 49 m away, about 22 percent of what you see is fog. At 300 m, it's 79 percent. The sea fades out and the horizon goes soft. The formula was checked against brute-force integration in `check_math.py`, because a sign error here gives you fog that looks *nearly* right.
+
+What color is fog? The color of the light around it. The shader takes the sky color just above the horizon in the same direction, slightly dimmed. So the fog glows orange toward the sun and goes blue-gray away from it. A single fog color for the whole screen is the usual reason fog looks fake.
+
+Look at what happened to the tower's bands between stages 4 and 5 in Figure 13. The deep blue has turned into a soft plum. That's right. Fog lifts dark colors much more than light ones, and artists have used that to show distance for centuries.
+
+#### The Beam
+
+A beam of light is invisible in clear air. You see it because fog scatters some of it toward you. That has no neat formula here, so we march: 48 steps along the view ray, adding up how much light is at each.
+
+```glsl
+vec3 beamLight(vec3 ro, vec3 rd, float tMax) {
+    const int STEPS = 48;
+    float tEnd = min(tMax, 130.0);
+    float dt = tEnd / float(STEPS);
+    float t = dt * fract(ign(gl_FragCoord.xy) + 0.618034 * float(u_frame % 64));
+    vec3 dir = beamDir();                                // jittered start: see Section 28
+    float sum = 0.0;
+    for (int i = 0; i < STEPS; i++) {
+        vec3 q = ro + rd * t - LAMP;
+        float along = abs(dot(q, dir));                  // both ends of the lamp
+        float across = length(q - dir * dot(q, dir));
+        float width = 0.45 + 0.045 * along;
+        float core = exp(-2.0 * across * across / (width * width)) / (width * width);
+        sum += core * exp(-0.012 * along) * dt;
+        t += dt;
+    }
+    return 0.10 * sum * vec3(1.0, 0.80, 0.50);
+}
+```
+
+At each point, split the offset from the lamp into *along* the beam and *across* it. Brightness is a soft bell shape across. It widens with distance, and dividing by width squared keeps the total light the same as it spreads. That's the same energy bookkeeping as Section 18.
+
+The step is 2.7 m and the beam is about a meter wide near the lamp, so many rays would step right over it. You'd see separate slices. The jitter on the first line starts each pixel at a different offset, and changes it every frame. Slices turn into grain, and averaging frames makes the grain vanish. It's Section 13's trick, one dimension up.
+
+#### How Fast Should It Turn?
+
+Real lights each have their own rhythm. This one turns once in 12 seconds, with two beams, so one sweeps past every 6 seconds. That's a slow swell and nowhere near a flash. It was a deliberate choice, and Section 38 explains why.
+
+> **Try It Yourself (10 mins):** With uniform density 0.0075, how far can you see before half the light is gone? Which density puts that point at 30 m? Then try it: raise `density` in the shader and find the value where the house just disappears but the lamp still shows.
+
+### 29. The Finishing Passes
+
+Everything so far went into one floating-point texture of real light values. In this scene the lamp reaches about 8, and only about 0.4 percent of the pixels are above 1. That small fraction is where the last bit of magic comes from. Now three small shaders turn light into a photograph.
+
+```mermaid
+flowchart LR
+    A["lighthouse.frag: linear light, 16-bit float"] --> B["bright.frag: keep what's above 1, half size"]
+    B --> C["blur.frag: horizontal"]
+    C --> D["blur.frag: vertical"]
+    A --> E["composite.frag"]
+    D --> E
+    E --> F["Screen, 8-bit sRGB"]
+```
+
+*Figure 15. Five passes. Each box draws one full-screen triangle and reads the textures that point into it.*
+
+#### Bloom
+
+In a real camera, and in your eye, very bright light scatters and leaks into its surroundings. Screens can't show true brightness, so we paint the *leak*, and your brain fills in the rest. That's **bloom**.
+
+First, keep only the bright parts:
+
+```glsl
+#version 300 es
+precision highp float;
+uniform sampler2D u_source;
+uniform vec2 u_resolution;   // of this (smaller) target
+uniform float u_threshold;
+out vec4 fragColor;
+
+void main() {
+    vec3 c = texture(u_source, gl_FragCoord.xy / u_resolution).rgb;
+    c = min(c, vec3(50.0));                       // one hot pixel can't take over
+    float peak = max(c.r, max(c.g, c.b));
+    float keep = max(peak - u_threshold, 0.0) / max(peak, 1e-4);
+    fragColor = vec4(c * keep, 1.0);
+}
+```
+
+Then blur. A blur over a 61 by 61 pixel square takes 3,721 reads per pixel. But a Gaussian blur can be split. Blur horizontally, then blur *that* vertically, and you get exactly the same result for 61 + 61 = 122 reads. This is a **separable** filter, and it's one of the best deals in image processing. Working at half resolution cuts the cost by four again, and a blurry picture doesn't miss the pixels.
+
+Finally, add a little of the blurred light back. In this project that's 0.4 times. When people notice your bloom, you've used too much.
+
+#### The Composite
+
+```glsl
+void main() {
+    vec2 uv = gl_FragCoord.xy / u_resolution;
+    vec3 c = texture(u_scene, uv).rgb;
+    c += u_bloomAmount * texture(u_bloom, uv).rgb;
+    vec2 d = uv - 0.5;
+    c *= 1.0 - u_vignette * dot(d, d);
+    c = toneMapReinhard(c * u_exposure, 4.0);
+    c = linearToSrgb(clamp(c, 0.0, 1.0));
+    c += (ign(gl_FragCoord.xy) - 0.5) / 255.0;    // hide 8-bit banding
+    fragColor = vec4(c, 1.0);
+}
+```
+
+Every line is a section you've already read. Bloom, in linear light. A **vignette**, which darkens the corners a little to hold your eye in the middle. Exposure at 1.9. The tone map, with white at 4. Encode. Dither.
+
+The order isn't up for debate. Move the bloom after the tone map and the lamp stops glowing. Move the dither before the encode and the noise is the wrong size.
+
+![The finished picture: a blue and white banded lighthouse on a dark rock at dusk, with a glowing lamp, two beams in the fog, a house with two lit windows, and an orange to violet sky over a rippling sea](figures/fig14_lighthouse.jpg)
+
+*Figure 16. Gull Point. One pixel shader, three finishing shaders, no image files.*
+
+> **Try It Yourself (10 mins):** In `composite.frag`, swap the tone map for a plain clamp and look at the lamp and the orange sky. Then put it back, and try the exposure at 1.0 and at 4.0. Which parts of the picture change most?
+
+### 30. Smoothing, Speed and a Look Back
+
+#### Edges
+
+Zoom in on a single frame and the tower's edges are jagged. We shoot one ray per pixel, through its center, so we're back to yes or no.
+
+The best fix is to shoot more rays. That's **supersampling**: move the ray to different spots inside the pixel and average. If the scene isn't moving, you can spread the work over time, with one ray per frame and a running average. This is what the uniform `u_jitter` is for, and `lighthouse.py` does exactly that. The offsets come from a **Halton sequence**, which covers the pixel more evenly than random numbers do.
+
+Compared with a 256-sample render, the average error in 8-bit steps looks like this:
+
+| Samples | 1 | 4 | 16 | 64 |
+| :--- | ---: | ---: | ---: | ---: |
+| Error | 7.2 | 3.9 | 1.8 | 0.7 |
+
+Each fourfold increase roughly halves the error. That's typical of sampling: the first few samples are a bargain and the last few are a luxury.
+
+Once things move, you can't just average, or everything smears. **Temporal anti-aliasing** handles that, and it's in Section 31. The live viewer doesn't do either, so its edges are rougher than the figure's.
+
+#### What It Costs
+
+The file `bench.py` times the main shader alone at 1920 by 1080, taking the best of 15 runs on an Apple M5 Max:
+
+| Stage | 1 | 2 | 3 | 4 | 5 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Milliseconds | 1.8 | 1.9 | 2.9 | 4.9 | 6.3 |
+
+Other programs were running, so trust these to within a millisecond or so. A 60-frames-per-second budget is 16.7 ms, so it fits comfortably *on this machine*. A phone or an older laptop could take many times longer. That's why the viewer has a resolution menu.
+
+Where does it go? Shadows and occlusion call the scene function dozens more times per pixel. The sea adds a second march for reflections. If you had to make it twice as fast, you'd have options:
+
+- **Bounding shapes.** Don't evaluate the house, bars and gallery unless you're near them. `sdRocks` already skips its noise this way.
+- **Render the beam at half resolution** and enlarge it. Nobody looks for sharp edges in fog.
+- **Bake the noise** into a texture.
+- **Skip what doesn't move.** Only the beam, the sea and the clouds change. The rest could be drawn once.
+
+#### Would You Really Do It This Way?
+
+For a game, no. You'd build the lighthouse as a mesh. Rasterizing is far cheaper than marching, and an artist could edit it. You'd use this chapter's *lighting, fog, water and finishing*, which work the same on triangles. Full-scene ray marching shines for abstract art, demos, backgrounds, clouds, and learning. It's the only way to hold a whole renderer in your head at once.
+
+#### What You Built
+
+Look at the list: a camera, a modeler, a renderer with physically based materials, soft shadows, reflections, volumetric light, bloom, tone mapping and anti-aliasing. All of it is your own to change. There's no engine to blame.
+
+> **Try It Yourself (as long as you like):** Make it yours. Pick a different place and time: a radio tower in snow, a desert observatory at noon, a pier at night. Keep the functions, change the shapes and the six or seven colors. Work in stages. Stop when you'd put it on a wall.
 

@@ -118,7 +118,7 @@ def main():
         num = integrate.quad(lambda s: .0075 * np.exp(-.075 * (y0 + dy * s)), 0, t)[0]
         assert abs(num - fog_optical_depth(y0, dy, t)) < 1e-6
     print("fog integral matches numerical integration")
-    print(f"fog at the tower (55 m, level ray from 5 m): {1-np.exp(-fog_optical_depth(5,0,55)):.2f}; at 300 m: {1-np.exp(-fog_optical_depth(5,0,300)):.2f}")
+    print(f"fog at the tower (49 m, level ray from 5 m): {1-np.exp(-fog_optical_depth(5,0,49)):.2f}; at 300 m: {1-np.exp(-fog_optical_depth(5,0,300)):.2f}")
     print(f"smin(0.3, 0.3, 0.2) = {smin(.3,.3,.2):.3f}; smin(0.3, 0.6, 0.2) = {smin(.3,.6,.2):.3f}")
     print("float32 spacing at 1, 1000, 100000, 16777216:", [float(np.spacing(np.float32(v))) for v in (1, 1000, 1e5, 2 ** 24)])
     print("float16 spacing at 1, 100, 2048:", [float(np.spacing(np.float16(v))) for v in (1, 100, 2048)])
