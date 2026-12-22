@@ -448,7 +448,7 @@ float sdBuoy(vec2 p) {
 }
 ```
 
-![Left: a buoy shape with numbered-style distance rings spreading outward, blue outside and orange inside. Right: the same shape as a dark silhouette with a glowing lamp at sunset](figures/fig02_buoy.jpg)
+![Left: a buoy shape with evenly spaced distance rings spreading outward, blue outside and orange inside. Right: the same shape as a dark silhouette with a glowing lamp at sunset](figures/fig02_buoy.jpg)
 
 *Figure 3. One function, two ways to look at it. On the left, orange is inside (negative), blue is outside, and the rings are evenly spaced distances.*
 
@@ -821,4 +821,474 @@ vec3 dither(vec3 encoded, vec2 pixel) {
 The same trick hides other shortcuts. Later in this guide you'll take 48 steps through fog where you'd like 500, and jitter the start of each pixel's walk. It's dithering again: trade a visible pattern for fine noise, then let your eye, a blur, or the next few frames average it away.
 
 > **Try It Yourself (5 mins):** A sky fades from code 12 to code 28 over 1,600 pixels. How wide is each band? What if the display took 10-bit values? Then open `gamma.frag` in the viewer, set `LEVELS` to 8, and see how far dithering can be pushed.
+
+## Part 3: Surfaces and Light
+
+### 14. Vertex Shaders and Displacement
+
+So far we've drawn on one big triangle. Real scenes are made of **meshes**: thousands of small triangles, each corner carrying a position, a **normal** (which way the surface faces) and a texture coordinate. *The "Pro Enough" Guide to 3D Modeling* shows how they're made.
+
+The vertex shader's main job is the trip from the model's own coordinates to the screen, usually written as one line: `projection * view * model * position`. *3D Math & Transformations* derives every piece of it (its Sections 7 to 12), so take the matrix as given here and look at what else you can do on the way.
+
+#### Moving Vertices
+
+A vertex shader may put a vertex anywhere. Flags wave, grass bends, a flat grid becomes an ocean, and the CPU never touches the mesh. From here on, the examples that need a mesh are in WGSL, because WebGPU is where new web graphics is heading.
+
+This is the heart of `swell.wgsl`, a sea made of three traveling waves:
+
+```wgsl
+struct Wave { height: f32, slope: vec2f }
+
+// One traveling sine: direction, wavelength (m), amplitude (m).
+fn wave(p: vec2f, dir: vec2f, wavelength: f32, amplitude: f32) -> Wave {
+    let k = 6.2831853 / wavelength;
+    let speed = sqrt(9.81 / k);                          // deep-water waves
+    let phase = k * (dot(dir, p) - speed * frame.time);
+    return Wave(amplitude * sin(phase), amplitude * k * cos(phase) * dir);
+}
+
+@vertex
+fn vs_main(@location(0) p: vec2f) -> VertexOut {
+    let a = wave(p, normalize(vec2f(1.0, 0.3)), 9.0, 0.38);
+    let b = wave(p, normalize(vec2f(0.5, -1.0)), 5.0, 0.16);
+    let c = wave(p, normalize(vec2f(-0.7, -0.6)), 2.6, 0.06);
+    let height = (a.height + b.height + c.height) * frame.amount;
+    let slope = (a.slope + b.slope + c.slope) * frame.amount;
+    var out: VertexOut;
+    out.world = vec3f(p.x, height, p.y);
+    out.normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
+    out.clip = frame.view_proj * vec4f(out.world, 1.0);
+    return out;
+}
+```
+
+![Left: a flat blue grid seen in perspective. Right: the same grid rolling in waves, with highlights](figures/fig06_swell.jpg)
+
+*Figure 7. The mesh never changes. A flat grid goes in, and a sea comes out.*
+
+#### The Normal Has to Move Too
+
+This is the part people forget. If you push the vertices around but keep the old normals, the lighting still thinks the surface is flat, and your ocean looks like a photo of waves printed on a tablecloth. When the shape has a formula, the slope does too. For a height field, the normal is (-slope in x, 1, -slope in z), normalized. When there's no neat formula, sample the height at two nearby points and subtract.
+
+One more thing about normals: if a model is stretched unevenly, its normals need a different matrix from its positions (*3D Math*, Section 5). Uniform scale and rotation are safe.
+
+#### Limits to Remember
+
+- **You only get as much detail as you have vertices.** A wave narrower than two grid cells can't be drawn. Put small ripples in the fragment shader as normals (Section 19) and big swells here.
+- **The shadow pass has to move things too.** If the flag waves but its shadow doesn't, the depth-only vertex shader is missing the same displacement.
+- **Culling doesn't know.** Your engine skips objects whose bounding box is off screen. Displace a vertex outside the box and the object will vanish near the edge of the view.
+
+Two bigger tools exist for changing geometry on the GPU. **Tessellation** splits triangles more finely. **Mesh shaders** replace the whole front end with something like a compute shader that outputs small batches of triangles. WebGPU has neither yet, and you can go a long way without them.
+
+> **Try It Yourself (5 mins):** A wave has a wavelength of 9 m and an amplitude of 0.38 m. What's its steepest slope? What's the fastest it can travel, by the formula in the listing? If your grid cells are 0.5 m wide, what's the shortest wave you'd dare to put in the vertex shader?
+
+### 15. Textures, Mipmaps and Filtering
+
+A texture is an image the shader can look things up in, but the lookup is smarter than reading an array. You ask with coordinates from 0 to 1, called **UVs**, and the GPU blends nearby **texels** (texture pixels) for you, in dedicated hardware.
+
+#### Too Close and Too Far
+
+**Magnification** is when one texel covers many screen pixels. **Nearest** filtering picks one, which gives hard squares, just right for pixel art. **Bilinear** blends the four around your point.
+
+**Minification** is the hard case. Far away, one screen pixel covers hundreds of texels, and picking four of them is as good as random. Move the camera a hair and you get four different ones, so the picture sparkles.
+
+![A tiled floor stretching to the horizon, four ways: nearest and bilinear filtering show noisy moiré far away, trilinear mipmaps are calm but blurry, anisotropic filtering is calm and sharp](figures/fig07_filtering.jpg)
+
+*Figure 8. One floor, four sampler settings. Nothing in the shader changed.*
+
+The fix is to do the averaging in advance. A **mipmap** is a stack of smaller copies of the texture: half size, quarter size, down to one texel. The GPU looks at how fast your UVs change from pixel to pixel (those derivatives again) and picks the copy where a texel is about the size of a pixel. The whole stack adds only a third to the memory.
+
+**Trilinear** filtering blends between two levels, so you don't see a line where one takes over. **Anisotropic** filtering handles floors. A distant floor pixel covers a long thin strip of texture, and a square average is too blurry one way or too sharp the other. Anisotropic filtering takes several samples along the strip. Turn it on for anything seen at a slant.
+
+> [!TIP]
+> **Always generate mipmaps for textures on 3D surfaces.** They look better *and* they're faster, because neighboring pixels read neighboring texels and the cache stays happy. Skipping them is the most common beginner texture mistake.
+
+#### Settings That Trip People Up
+
+- **Wrap mode:** repeat, mirror, or clamp at the edges. A faint line around a sprite often means repeat is on, and the left edge is blending with the right.
+- **sRGB or not:** Section 10's table.
+- **Compression:** GPUs read special compressed formats directly. BC on desktops, ASTC and ETC2 on phones. They save memory and bandwidth, and JPEG and PNG don't, because those get unpacked in full before upload.
+- **Reading exact texels:** `texelFetch` in GLSL and `textureLoad` in WGSL take integer positions and skip filtering. Use them for data tables and for passes at the same resolution.
+
+#### Choosing the Level Yourself
+
+`textureLod` in GLSL, or `textureSampleLevel` in WGSL, lets you name the mip level. You need it in vertex and compute shaders, where there are no neighbors to compare, and inside branches. It's handy in its own right. A blurry reflection is often a read from a small mip level, and that's half of Section 20.
+
+> **Try It Yourself (5 mins):** A 1024 by 1024 texture is stretched over a floor so that one screen pixel covers 16 by 16 texels. Which mip level (counting the full size as level 0) suits it, and how big is that level? How many levels does the whole stack have?
+
+### 16. Lighting, From Lambert to Blinn-Phong
+
+Lighting a surface means answering one question: of the light arriving here, how much leaves toward the camera? You need three directions, all of length 1, all pointing *away* from the surface:
+
+- **N**, the normal
+- **L**, toward the light
+- **V**, toward the viewer
+
+And one operation, the dot product, which for unit vectors gives the cosine of the angle between them: 1 when they line up, 0 at a right angle, negative past that.
+
+#### Diffuse: Lambert's Law
+
+Shine a flashlight straight down on a table and you get a small bright circle. Tilt it and the same light spreads over a longer oval, so each spot gets less. The amount is the cosine of the tilt: `max(dot(N, L), 0.0)`. The `max` is there because a surface facing away gets no light, not negative light. Leave it out and your dark side will subtract light from the rest of the scene.
+
+That's **Lambertian** diffuse, and it's how chalk, paper and matte paint behave: equally bright from every viewing angle.
+
+#### Specular: The Shiny Part
+
+Glossy things also have a highlight, which moves when you move. Blinn's trick for finding it is the **half vector**, H, halfway between L and V. If H matches the normal, the surface is angled just right to bounce the light at you. Raise the match to a power to control how tight the highlight is:
+
+```glsl
+vec3 blinnPhong(vec3 N, vec3 V, vec3 L, vec3 baseColor, vec3 lightColor, float shininess) {
+    vec3 H = normalize(L + V);
+    float diffuse = max(dot(N, L), 0.0);
+    float highlight = pow(max(dot(N, H), 0.0), shininess) * step(0.0, dot(N, L));
+    vec3 ambient = 0.05 * baseColor;                   // stand-in for bounced light
+    return ambient + lightColor * (baseColor * diffuse + 0.25 * highlight);
+}
+```
+
+This is **Blinn-Phong**, and for decades it was how games looked. It's cheap and easy to control. It's still a fine choice for a stylized look, a tiny demo, or a very old phone.
+
+#### What's Wrong With It
+
+Nothing in it is tied to real light. Turn up `shininess` and the highlight gets smaller but not brighter, though a real one would, since the same light is packed into less space. The 0.25 is a guess. The highlight and the diffuse can add up to more light than arrived. An artist who tunes a material at noon finds it looks wrong at sunset. That's what physically based shading fixes, and it's the next two sections.
+
+#### Kinds of Light
+
+- **Directional:** the sun. Same L everywhere, no falloff.
+- **Point:** a bulb. L points at it, and brightness falls with the *square* of the distance. Twice as far, a quarter of the light.
+- **Spot:** a point light with a cone mask, usually a `smoothstep` between two angles.
+- **Area:** windows, tubes, panels. These need special methods, and they're worth it for soft highlights.
+
+True inverse-square falloff never reaches zero, so a light would touch every pixel in the world. Engines fade it out at a chosen radius, which also lets them skip lights that are too far away (Section 33).
+
+> [!NOTE]
+> **Normalize after interpolating.** The rasterizer blends normals between corners in a straight line, and the blend of two unit vectors is shorter than 1. Start every lit fragment shader with `N = normalize(N)`. Skip it and big triangles get dim patches in the middle.
+
+> **Try It Yourself (5 mins):** A light is 2 m above a table and a cup is directly under it. Another cup is 2 m to the side of the first. How much light does the second cup's spot on the table get, compared with the first? Remember both distance and angle.
+
+### 17. Microfacets and Fresnel: How Surfaces Really Reflect
+
+**Physically based rendering**, or **PBR**, sounds like a physics degree. It's three ideas. You can say all three in plain words.
+
+#### Idea 1: Everything Is Tiny Mirrors
+
+Zoom in on any surface and it's a landscape of little flat **microfacets**, each a perfect mirror. On polished steel they nearly all face the same way. On concrete they point everywhere. You can't see them one by one, but you can count what fraction face any given direction. **Roughness** is how scattered they are.
+
+For light from L to bounce to V, a facet has to face exactly halfway between them. That's H again, this time with a reason. So the brightness of a highlight depends on how many facets face H. The function that counts them is **D**, the **normal distribution function**, and nearly everybody uses the one called **GGX**:
+
+$$
+D = \frac{\alpha^2}{\pi\,\big((N \cdot H)^2(\alpha^2 - 1) + 1\big)^2}, \qquad \alpha = \text{roughness}^2
+$$
+
+Squaring the roughness is an artist's trick. It makes the slider feel even from end to end. What makes GGX popular is its long tail. A real highlight has a hot center and a wide faint glow around it, and older formulas cut off too soon.
+
+![Left: the Fresnel curve for plastic, water and a metal, low until about 60 degrees and then climbing to full reflection. Right: GGX curves for three roughness values, from tall and narrow to low and wide](figures/fig08_brdf.svg)
+
+*Figure 9. The two curves behind nearly every modern material. The right-hand axis is logarithmic: the smooth peak is about 50 times the rough one.*
+
+Notice the trade in the right-hand plot. Narrow means tall. A smooth surface sends the same light into a tighter cone, so its highlight is far brighter. Blinn-Phong got that wrong.
+
+#### Idea 2: Facets Hide Each Other
+
+On a rough surface seen from a low angle, some facets are behind others, and some sit in shadow. The **G** term, for geometry, is the fraction that both the light and the viewer can see. It mainly darkens rough surfaces at the edges. Without it, a rough ball would get an odd bright outline.
+
+#### Idea 3: Everything Is a Mirror at a Low Angle
+
+Stand in a lake and look straight down, and you see your feet. Look toward the far shore and you see the sky. The water didn't change. The angle did. That's the **Fresnel effect**, and every material has it, even brick.
+
+**Schlick's approximation** gives it to you in a line. $F_0$ is the reflection when you look straight on:
+
+$$
+F = F_0 + (1 - F_0)\,(1 - V \cdot H)^5
+$$
+
+For glass and plastic, $F_0$ is about 0.04. At 45 degrees it has barely moved, to 0.042. At 75 degrees it's 0.26. At 85 it's 0.65. That sudden climb near the edge is what makes a rendered object look solid.
+
+#### Metals and Everything Else
+
+The last piece is where the rest of the light goes.
+
+- **Non-metals** (dielectrics) reflect about 4 percent, uncolored. The rest goes in, bounces around, and comes back out colored. That's the diffuse part.
+- **Metals** reflect most of the light, *tinted*, and swallow the rest. They have no diffuse at all. Gold's color is the color of its reflection.
+
+So one `metallic` switch decides both things: whether the base color is used for diffuse or for $F_0$. Values in between aren't real materials. They only make sense on the blurry border between, say, paint and bare steel.
+
+> **Try It Yourself (5 mins):** $F_0$ comes from the index of refraction n, by $((n - 1)/(n + 1))^2$. Work it out for water (1.33), glass (1.5) and diamond (2.42). Then use Schlick's formula for water at 80 degrees, where the cosine is 0.174.
+
+### 18. The Full PBR Shader
+
+Now put the three ideas together. The specular part of the light is D times G times F, divided by a factor that comes from converting facet angles into viewing angles:
+
+$$
+f_{\text{specular}} = \frac{D\,G\,F}{4\,(N \cdot L)(N \cdot V)}
+$$
+
+This is the **Cook-Torrance** model, from 1982. In code, it's common to fold G and the division into one term called visibility, because half of it cancels. Here's the whole thing, from `common.glsl`:
+
+```glsl
+float D_GGX(float NoH, float alpha) {
+    float a2 = alpha * alpha;
+    float d = NoH * NoH * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+// Smith visibility, height-correlated: G already divided by 4 NoL NoV.
+float V_Smith(float NoV, float NoL, float alpha) {
+    float a2 = alpha * alpha;
+    float gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);
+    float gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+vec3 F_Schlick(float VoH, vec3 f0) {
+    return f0 + (1.0 - f0) * pow(1.0 - VoH, 5.0);
+}
+
+// Light leaving toward V, per unit of light arriving from L, times NoL.
+vec3 shadePBR(vec3 N, vec3 V, vec3 L, vec3 baseColor, float metallic, float roughness) {
+    vec3 H = normalize(V + L);
+    float NoL = max(dot(N, L), 0.0);
+    float NoV = max(dot(N, V), 1e-4);
+    float NoH = max(dot(N, H), 0.0);
+    float VoH = max(dot(V, H), 0.0);
+    float alpha = max(roughness * roughness, 0.002);
+
+    vec3 f0 = mix(vec3(0.04), baseColor, metallic);
+    vec3 F = F_Schlick(VoH, f0);
+    vec3 specular = D_GGX(NoH, alpha) * V_Smith(NoV, NoL, alpha) * F;
+    vec3 diffuse = (1.0 - F) * (1.0 - metallic) * baseColor / PI;
+    return (diffuse + specular) * NoL;
+}
+```
+
+Thirty lines, and it's the core of what big engines ship. The rest of their code is special cases: cloth, hair, clear coat, skin.
+
+![Ten spheres in two rows. The top row is blue plastic and the bottom row is copper-colored metal, going from mirror-smooth on the left to fully rough on the right](figures/fig09_spheres.jpg)
+
+*Figure 10. The function above, plus a simple made-up room to reflect. Only two numbers change across the grid.*
+
+#### Energy Conservation, in Plain Words
+
+A surface can't send out more light than it receives, unless it's a lamp. Three lines keep the promise:
+
+- `(1.0 - F)` on the diffuse: light that bounced off the top can't also go inside.
+- D gets lower as it gets wider. If you add up the facets, weighted by how much of the surface they cover, the total is exactly 1 at any roughness. The guide's `check_math.py` confirms it numerically.
+- The `/ PI` on the diffuse. A matte surface scatters light over a whole half-sphere, and summing that up gives a factor of $\pi$.
+
+That last one causes endless arguments. If your scene looks about three times too dark after you switch to PBR, it's because your old lights had the $\pi$ baked in. Many engines define light strength so that it cancels. Pick one convention. The lighthouse code multiplies its sun by `PI` for this reason.
+
+#### The Furnace Test
+
+Here's a lovely way to check a material. Put a perfectly white, fully reflective object in a perfectly white room. If your math is right, it should be invisible, because it sends back exactly what arrives. If you can see it, you're losing or inventing light.
+
+This shader fails, slightly, on purpose. For a white metal seen at an angle where `NoV` is 0.7, the calculation gives:
+
+| Roughness | 0.1 | 0.3 | 0.5 | 0.8 | 1.0 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Light returned | 100% | 98% | 88% | 58% | 38% |
+
+Where did it go? On a rough surface, light bounces between facets several times before it escapes. Our G term throws away anything blocked after its first bounce. That's why rough metals look a little too dark. Big engines add a **multiple-scattering** correction. You can leave it out for years and never notice, but now you know what the word means.
+
+> [!TIP]
+> **Sane inputs make sane pictures.** Keep non-metal base colors between about 0.03 (coal) and 0.8 (fresh snow) in linear light. Keep metallic at 0 or 1. Make most of the visual interest in the *roughness* map. Fingerprints and worn edges are roughness changes far more often than color changes.
+
+> **Try It Yourself (10 mins):** Look straight at a smooth plastic ball with the light right behind your head, so N, V, L and H all match. With roughness 0.3, compute D, the visibility term, F and the final specular value by hand. Then repeat for roughness 0.6. How much dimmer is the center of the highlight?
+
+### 19. Normal Mapping
+
+A brick wall has thousands of tiny bumps. Modeling them as triangles would be absurd. But lighting only cares about the normal, so what if we leave the wall flat and lie about which way it faces? That's **normal mapping**, and it's the best bargain in real-time graphics.
+
+A **normal map** is a texture where each texel stores a direction. Red is how far it leans along the texture's u direction, green along v, and blue how far it points straight out. Since most of the surface points straight out, normal maps look pale blue. The 0-to-1 colors stand for -1 to 1, so you decode with `n * 2.0 - 1.0`.
+
+#### Which Way Is "Along u"?
+
+The map says "lean a bit to the right," but right in *texture* terms. You need three axes at each point: the **tangent** (along +u), the **bitangent** (along +v), and the normal. *3D Math* works out the matrix (its Section 26). Normally the tangents come with the mesh.
+
+There's another way that needs no extra mesh data. The derivatives of position and UV across a pixel already tell you which way u runs in the world. The planks in Figure 11 use that. They also use a *formula* for the height, so there's no texture at all:
+
+```wgsl
+fn bumped_normal(n: vec3f, world: vec3f, uv: vec2f, strength: f32) -> vec3f {
+    let dpx = dpdx(world);
+    let dpy = dpdy(world);
+    let dux = dpdx(uv);
+    let duy = dpdy(uv);
+    let det = dux.x * duy.y - duy.x * dux.y;
+    let t = (dpx * duy.y - dpy * dux.y) * sign(det);     // direction of +u
+    let b = (dpy * dux.x - dpx * duy.x) * sign(det);     // direction of +v
+    let e = 0.002;
+    let h = plank_height(uv);
+    let slope_u = (plank_height(uv + vec2f(e, 0.0)) - h) / e;
+    let slope_v = (plank_height(uv + vec2f(0.0, e)) - h) / e;
+    let tangent_normal = normalize(vec3f(-slope_u * strength, -slope_v * strength, 1.0));
+    return normalize(tangent_normal.x * normalize(t) + tangent_normal.y * normalize(b)
+                   + tangent_normal.z * n);
+}
+```
+
+Read the last lines slowly. The slope says how steeply the height rises along u and v. The normal leans *away* from the uphill side, hence the minus signs, the same as the waves in Section 14.
+
+![Left: a plain brown crate with flat faces. Right: the same crate with planks, gaps and wood grain, though its shape hasn't changed](figures/fig10_planks.jpg)
+
+*Figure 11. Both crates are the same twelve triangles. Look at the outline: it's still perfectly straight.*
+
+#### What It Can't Do
+
+The silhouette stays flat, bumps don't cover each other, and they cast no shadows. Up close and at a low angle, the trick falls apart. **Parallax mapping** goes a step further by marching a short ray through the height map, and real displacement goes all the way.
+
+#### Three Classic Bugs
+
+- **Bumps look like dents.** The green channel is flipped. Some tools treat +v as up and some as down. Negate `n.y`.
+- **Lighting is subtly wrong everywhere.** The map was loaded as sRGB. It's data, not color.
+- **Distant shiny surfaces sparkle.** When mipmaps average many different normals, the result gets shorter, and normalizing it hides the fact that the surface was bumpy. The right answer is to make the far-away surface rougher. Some engines measure that shrinkage and do it for you.
+
+> **Try It Yourself (5 mins):** A normal map texel reads (0.75, 0.5, 0.93). Decode it, and say which way the surface leans. Then decode (0.5, 0.5, 1.0). What would an 8-bit texture store for that one, and is it exactly straight?
+
+### 20. Image-Based Lighting
+
+So far every light has been a point or a direction. In the real world, light comes from everywhere: the sky, the wall, the floor. A chrome ball lit by one lamp looks like a black ball with a white dot, because it has nothing to reflect. **Image-based lighting**, or **IBL**, uses a picture of the surroundings as the light.
+
+The picture is an **environment map**: a view in every direction, usually stored as a **cube map**, six square images forming the inside of a box. Capture it in HDR, or bright windows will be no brighter than paper.
+
+#### The Expensive Truth and the Cheap Trick
+
+In principle, for every pixel, you'd add up light from every direction in the picture, weighted by the material. That's thousands of texture reads. So you do the adding ahead of time, and split it in two:
+
+**Diffuse** light changes slowly. A matte surface facing up receives a cosine-weighted average of the whole upper half of the world. Bake that average for every direction into a tiny cube map, called an **irradiance map**. It can be 32 pixels on a side, or just nine numbers per color channel in a form called **spherical harmonics**.
+
+**Specular** light depends on roughness. A mirror sees the sharp picture. A rough surface sees a blurry one. So you store blurrier versions in the mipmap levels, and read `roughness * maxLevel`. The other half, how much the surface reflects at this angle and roughness, goes in a small 2D lookup table. This is called the **split-sum approximation**, introduced by Epic for Unreal Engine 4 in 2013.
+
+In the shader, all that work turns into a few lines. Here's the shape of it, with a cheap formula in place of the lookup table:
+
+```glsl
+uniform samplerCube u_irradiance;    // blurred completely
+uniform samplerCube u_reflections;   // blurrier in each mip level
+uniform float u_maxLevel;
+
+vec3 ambientPBR(vec3 N, vec3 V, vec3 baseColor, float metallic, float roughness, float ao) {
+    vec3 f0 = mix(vec3(0.04), baseColor, metallic);
+    float NoV = max(dot(N, V), 0.0);
+    vec3 F = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - NoV, 5.0);
+    vec3 diffuse = (1.0 - F) * (1.0 - metallic) * baseColor * texture(u_irradiance, N).rgb;
+    vec3 specular = F * textureLod(u_reflections, reflect(-V, N), roughness * u_maxLevel).rgb;
+    return (diffuse + specular) * ao;
+}
+```
+
+The spheres in Figure 10 use the same structure, with a function called `studio` in place of the textures.
+
+#### Local Trouble
+
+One environment map describes the light at *one spot*. Walk from a sunny street into a cellar and the reflections are wrong. Games place **reflection probes** around the level and blend between them. Many add **screen-space reflections**, which march through the current frame's depth buffer to find what a floor should reflect. They're sharp and convincing until the thing being reflected leaves the screen. Ray tracing (Section 34) does it properly.
+
+#### Ambient Occlusion
+
+Corners are darker because less of the sky can reach them. **Ambient occlusion** is a 0-to-1 number for how open a spot is. You can bake it into a texture, or estimate it each frame from the depth buffer, which is **SSAO**. Apply it to ambient light only. Direct light already has shadows, and darkening it twice makes everything look sooty.
+
+> [!TIP]
+> **If you add only one thing to a flat-looking scene, add this.** Even a two-color gradient, warm from below and cool from above, does more for a render than a second and third lamp. That's exactly what the lighthouse in Part 4 uses.
+
+> **Try It Yourself (5 mins):** Your reflection cube map has 8 mip levels, numbered 0 to 7. Which level would you read for roughness 0, 0.5 and 1? Why would it be a mistake to let the GPU choose the level automatically here?
+
+### 21. Shadow Maps
+
+A point is in shadow if something is between it and the light. **Shadow mapping** answers that with a neat reversal: pretend the light is a camera and take its picture. Anything the light can see is lit. Anything it can't is in shadow.
+
+It takes two passes:
+
+1. Draw the scene from the light's point of view, storing only depth. That texture is the **shadow map**.
+2. Draw the scene normally. For each pixel, work out where it lands in the light's picture and how far it is from the light. If the map recorded something closer, you're in shadow.
+
+```wgsl
+fn shadow(world: vec3f, n: vec3f) -> f32 {
+    let p = world + n * frame.normal_bias;               // step off the surface
+    let clip = frame.light_view_proj * vec4f(p, 1.0);
+    let uv = clip.xy * vec2f(0.5, -0.5) + 0.5;           // orthographic: w is 1
+    let depth = clip.z - frame.constant_bias;
+    let texel = 1.0 / vec2f(textureDimensions(shadow_map));
+    if (frame.filter_radius == 0.0) {
+        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth);
+    }
+    var lit = 0.0;
+    for (var y = -2; y <= 2; y++) {                      // 5x5 percentage-closer filter
+        for (var x = -2; x <= 2; x++) {
+            let offset = vec2f(f32(x), f32(y)) * 0.5 * frame.filter_radius * texel;
+            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, depth);
+        }
+    }
+    return lit / 25.0;
+}
+```
+
+The special **comparison sampler** does the test for you and returns 1 for lit, 0 for shadow, already blended between neighboring texels.
+
+![A dock scene with crates and balls, four times: striped with shadow acne, with shadows detached from their objects, with jagged shadow edges, and with soft clean shadows](figures/fig11_shadows.jpg)
+
+*Figure 12. The same scene with different shadow settings, rendered by `dock.wgsl`.*
+
+#### Acne and Peter Panning
+
+The first panel is what everybody sees on their first try. The shadow map is a grid of finite squares, and each stores one depth. On a slanted surface, half of each square is slightly nearer the light than the stored value and half is slightly farther. So the surface shadows itself, in stripes. That's **shadow acne**.
+
+The cure is **bias**: pretend each point is a little closer to the light than it is. Too much, though, and shadows come loose from the objects casting them. That's called **peter panning**, after the boy who lost his.
+
+The best simple recipe is to push the point along its *normal* by a few shadow texels, plus a very small constant bias. In this scene the light covers 12 m with 1,024 texels, so a texel is about 1.2 cm, and the shader pushes by 5 cm. Work out your own texel size first. Guessing bias values blind is miserable.
+
+#### Soft Edges
+
+A single test gives a jagged edge. Never blur the shadow map itself, because averaging depths gives you a depth where nothing exists. Compare first, then average the answers. That's **percentage-closer filtering**, or **PCF**, the double loop above.
+
+Real shadows are sharp where an object touches the ground and softer farther away. **PCSS** imitates that by measuring how far away the blocker is and widening the filter to match.
+
+#### Big Worlds: Cascades
+
+One shadow map stretched over a kilometer gives each texel the size of a dinner table. **Cascaded shadow maps** split the camera's view into three or four slices by distance and give each its own map. Nearby you get fine detail, far away you get enough. Two tips: blend across the seams, and snap each map's position to whole texels as the camera moves, or your shadow edges will crawl.
+
+> **Try It Yourself (10 mins):** A sun shadow map is 2,048 texels wide and covers 60 m. How big is a texel? What normal bias would you try first? If you split the range so the nearest cascade covers 10 m, how much sharper are the near shadows?
+
+### 22. Transparency and Blending
+
+Opaque things are easy: draw in any order and the depth test sorts it out. Glass, smoke and leaves break the system, because now you need *several* surfaces per pixel, in the right order.
+
+#### Blending
+
+The blend stage combines your shader's output with what's already in the render target. The usual setting is "over":
+
+$$
+\text{result} = \text{source} \times \alpha + \text{behind} \times (1 - \alpha)
+$$
+
+There's a better way to store it. Multiply the color by alpha *before* blending. This is **premultiplied alpha**, and the formula becomes `source + behind * (1 - alpha)`. It looks like a small change, but it fixes real bugs:
+
+- **No dark fringes.** Transparent texels often have black hidden in their color. Ordinary filtering blends that black in at the edges. Premultiplied, it's already zero.
+- **Glow and solid in one mode.** With alpha 0 and a bright color, the result purely adds, like a flame. With alpha 1 it covers. A single particle system can fade from fire into smoke.
+
+```glsl
+vec4 over(vec4 front, vec4 behind) {                   // both premultiplied
+    return front + behind * (1.0 - front.a);
+}
+```
+
+Do it in linear light, like everything else. An sRGB render target takes care of that.
+
+#### Order
+
+"Over" gives a different answer if you swap the layers. So the standard recipe is:
+
+1. Draw everything opaque, with depth writes on.
+2. Sort transparent things from far to near.
+3. Draw them in that order, testing depth but **not writing it**.
+
+Sorting whole objects is imperfect. Two crossing panes, or one bottle with a front and a back, have no correct order. Draw the back faces first and then the front faces, split the mesh, or live with it. **Order-independent transparency** methods exist, and they cost memory, time or accuracy.
+
+#### Leaves and Fences: Alpha Testing
+
+A leaf doesn't need blending. Each pixel is either leaf or not, so throw away the ones that aren't: `if (alpha < 0.5) discard;`. Now it's opaque, it writes depth, and there's nothing to sort.
+
+The price is hard edges and a performance cost, because the GPU can't be sure about depth until your shader has run. For softer edges, **alpha to coverage** turns alpha into how many of a pixel's anti-aliasing samples are covered.
+
+#### Refraction
+
+Glass also bends what's behind it. The usual cheat: copy the opaque scene to a texture, then sample it at an offset based on the glass's normal. Scale the offset down with distance, and use a blurrier mip level for frosted glass. It's completely fake, and people rarely notice.
+
+> **Try It Yourself (5 mins):** Behind is pure white, (1, 1, 1). Put 50 percent gray-black smoke over it (color 0, alpha 0.5), then a 25 percent orange flame (color (1, 0.4, 0), alpha 0.25). Compute the result with the smoke behind the flame, then with the flame behind the smoke. How different are they?
 
