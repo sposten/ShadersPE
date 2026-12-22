@@ -43,7 +43,7 @@ float sdRocks(vec3 p) {
         d += 1.1 * fbm(p.xz * 0.35 + p.y * 0.3, 4);
         d += 0.25 * abs(gradientNoise(p.xy * 1.3 + p.z));
     }
-    return d * 0.6;                                      // see Section 22
+    return d * 0.6;                                      // see Section 24
 }
 
 float sdHouse(vec3 p) {
@@ -91,9 +91,12 @@ float mapScene(vec3 p) { int unused; return mapScene(p, unused); }
 
 // ---------- Ray marching ----------
 
+int stepsUsed = 0;                                       // for the heat map
+
 float march(vec3 ro, vec3 rd, float tMax, int steps, out int material) {
     float t = 0.05;
     for (int i = 0; i < steps; i++) {
+        stepsUsed++;
         float d = mapScene(ro + rd * t, material);
         if (d < 0.0008 * t) return t;                    // about a pixel wide
         t += d;
@@ -220,7 +223,7 @@ vec3 fogColor(vec3 rd) {
     return skyColor(normalize(vec3(rd.x, 0.04, rd.z))) * 0.75;
 }
 
-// Exponential height fog, integrated exactly along the ray (Section 27).
+// Exponential height fog, integrated exactly along the ray (Section 28).
 float fogAmount(vec3 ro, vec3 rd, float t) {
     const float density = 0.0075, falloff = 0.075;
     float k = falloff * rd.y;
@@ -233,7 +236,7 @@ vec3 beamLight(vec3 ro, vec3 rd, float tMax) {
     float tEnd = min(tMax, 130.0);
     float dt = tEnd / float(STEPS);
     float t = dt * fract(ign(gl_FragCoord.xy) + 0.618034 * float(u_frame % 64));
-    vec3 dir = beamDir();                                // jittered start: see Section 27
+    vec3 dir = beamDir();                                // jittered start: see Section 28
     float sum = 0.0;
     for (int i = 0; i < STEPS; i++) {
         vec3 q = ro + rd * t - LAMP;
@@ -296,4 +299,7 @@ void main() {
     vec3 up = cross(right, forward);
     vec3 rd = normalize(uv.x * right + uv.y * up + 2.1 * forward);
     fragColor = vec4(render(ro, rd), 1.0);
+#ifdef SHOW_STEPS
+    fragColor = vec4(vec3(float(stepsUsed)), 1.0);       // read back and color-mapped
+#endif
 }
