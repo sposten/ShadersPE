@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+.DS_Store
+NOTES.local.md
+code/out/
+*.air
+*.metallib
