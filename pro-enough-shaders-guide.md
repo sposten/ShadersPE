@@ -2155,7 +2155,7 @@ The web standard, **WCAG 2.2**, sets a clear limit in Success Criterion 2.3.1. I
 
 - **No more than three flashes in any one-second period,** or else the flashing must stay below the thresholds.
 - A **flash** is a pair of opposing changes in brightness of 10 percent or more of the maximum, where the darker state is below 80 percent.
-- **Small flashes** are exempt: a combined area of no more than a quarter of any 10-degree patch of the viewer's vision. At a typical desktop distance, that's about 341 by 256 pixels on a 1024 by 768 screen.
+- **Small flashes** are exempt: a combined area of no more than a quarter of any 10-degree patch of the viewer's vision. WCAG estimates the whole patch as 341 by 256 pixels on a 1024 by 768 screen, so the flashing part has to stay under a quarter of that: about 21,800 pixels, or roughly 170 by 128.
 - **Saturated red** gets its own, separate rule, because it's more provocative.
 
 The stricter, simpler version, 2.3.2, has no exceptions: never more than three flashes a second. Follow that one, and you don't have to measure any areas.
