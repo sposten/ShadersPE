@@ -1398,7 +1398,7 @@ float sdRocks(vec3 p) {
 
 Two things there deserve a word. The first two lines stretch a sphere into an ellipsoid by dividing space. That changes distances, so the result is multiplied by the *smallest* of the three radii. It underestimates in the other directions, which is safe.
 
-Then there's `* 0.6`. Adding noise to a distance breaks the promise that nothing is closer than `d`. The bumps might be. So we tell the marcher a smaller number, and it takes shorter, safer steps. How much smaller? I didn't have to guess, because it can be measured: march the scene once with a tiny tolerance and thousands of steps, then count the pixels where the fast version overshoots by more than 10 cm.
+Then there's `* 0.6`. Adding noise to a distance breaks the promise that nothing is closer than `d`. The bumps might be. So we tell the marcher a smaller number, and it takes shorter, safer steps. How much smaller? You don't have to guess, because you can measure it: march the scene once with a tiny tolerance and thousands of steps, then count the pixels where the fast version overshoots by more than 10 cm.
 
 | Factor | Pixels that overshoot (of 70,695) | Average steps |
 | :--- | ---: | ---: |
@@ -1482,7 +1482,7 @@ Stage 3 makes it a place.
 
 - **The tower** has bands of white and deep blue. Bright against dark, so they read at any distance and to every kind of eye. A little stretched noise, `fbm(vec2(angle * 6.0, height * 0.5))`, makes faint vertical streaks, as if rain had been at the paint for years.
 - **The rock** is dark, with lighter patches. Near the waterline it gets darker and *smoother*. That's what wet means: water fills in the roughness, so less light scatters and more of it bounces like a mirror. One `smoothstep` on the height does it.
-- **The metal** gallery is dark, half-rough painted iron. I set `metallic` to 0.6. It's a cheat, since real materials are 0 or 1, and it stands in for chipped paint over iron.
+- **The metal** gallery is dark, half-rough painted iron. `metallic` is set to 0.6. It's a cheat, since real materials are 0 or 1, and it stands in for chipped paint over iron.
 - **The glass** skips all of it and returns a bright warm color, (9.0, 6.6, 3.6). It's a light, not a surface.
 
 #### The Key Light
@@ -1776,4 +1776,515 @@ For a game, no. You'd build the lighthouse as a mesh. Rasterizing is far cheaper
 Look at the list: a camera, a modeler, a renderer with physically based materials, soft shadows, reflections, volumetric light, bloom, tone mapping and anti-aliasing. All of it is your own to change. There's no engine to blame.
 
 > **Try It Yourself (as long as you like):** Make it yours. Pick a different place and time: a radio tower in snow, a desert observatory at noon, a pier at night. Keep the functions, change the shapes and the six or seven colors. Work in stages. Stop when you'd put it on a wall.
+
+## Part 5: The Working World
+
+### 31. The Post-Processing Toolkit
+
+**Post-processing** means any pass that reads the finished picture and writes a new one. It's cheap to add, applies to everything at once, and is easy to overdo. You've already built three effects this way. Here's the rest of the usual kit.
+
+#### Bigger, Better Blurs
+
+A Gaussian wide enough to make a lamp glow across half the screen is expensive, even when it's separable. The common trick is a **mip chain**. Shrink the image by half, again and again, then climb back up, blurring slightly at each step and adding as you go. Each level is a quarter of the work of the one above, so the whole chain costs about a third more than the first step alone. Most modern bloom works this way.
+
+A plain blur also smears across edges. A **bilateral** filter gives less weight to neighbors that differ in depth, normal or color, so it can smooth noise while leaving outlines sharp. It's how noisy ambient occlusion and ray-traced effects get cleaned up.
+
+#### Depth of Field
+
+A real lens focuses at one distance. Everything else spreads into a disc, called the **circle of confusion**. The farther from the focal distance, the larger the disc:
+
+```glsl
+// How blurry is this depth? Result in pixels; all distances in meters.
+float circleOfConfusion(float depth, float focus, float focalLength, float fStop,
+                        float pixelsPerMeter) {      // on the sensor
+    float aperture = focalLength / fStop;
+    float c = aperture * focalLength * abs(depth - focus) / (depth * (focus - focalLength));
+    return c * pixelsPerMeter;
+}
+```
+
+Then you blur each pixel by its disc. The hard part is the edges. A blurry foreground should spill over a sharp background, but a sharp foreground must not smear into a blurry one. Good versions split near and far into separate layers.
+
+Use it to direct attention: a menu, a cutscene, a photo mode. During play, blurring what the player is trying to look at is only annoying, and some people find it sickening. Give it an off switch.
+
+#### Anti-Aliasing: The Family Tree
+
+| Method | How it works | Good | Bad |
+| :--- | :--- | :--- | :--- |
+| **MSAA** | Several depth and coverage samples per pixel, shaded once | Crisp geometry edges | No help inside surfaces; awkward with deferred |
+| **FXAA** | Finds edges in the finished image and blurs along them | One cheap pass | Softens text and fine detail |
+| **SMAA** | The same idea with smarter edge shapes | Sharper than FXAA | More passes |
+| **TAA** | Averages over previous frames | Fixes shimmer too | Ghosts, softness |
+| **Supersampling** | Render bigger, shrink | The best | The bill |
+
+#### How TAA Works
+
+Section 30 averaged frames of a still scene. **Temporal anti-aliasing** does it while things move, in four steps:
+
+1. **Jitter** the camera by less than a pixel each frame.
+2. **Reproject:** use a **motion vector** (where was this point last frame?) to find its old color in the history image.
+3. **Reject:** the old color may belong to something that has since moved away. Clamp it to the range of colors in the current pixel's 3 by 3 neighborhood.
+4. **Blend:** keep about 90 percent history and 10 percent new.
+
+```glsl
+uniform sampler2D u_current, u_history, u_motion;
+
+vec3 temporal(vec2 uv, vec2 texel) {
+    vec3 now = texture(u_current, uv).rgb;
+    vec3 lo = now, hi = now;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            vec3 c = texture(u_current, uv + vec2(x, y) * texel).rgb;
+            lo = min(lo, c);
+            hi = max(hi, c);
+        }
+    vec2 before = uv - texture(u_motion, uv).xy;       // where was I last frame?
+    vec3 history = clamp(texture(u_history, before).rgb, lo, hi);
+    bool offscreen = any(lessThan(before, vec2(0.0))) || any(greaterThan(before, vec2(1.0)));
+    return mix(history, now, offscreen ? 1.0 : 0.1);
+}
+```
+
+Every artifact people complain about lives in one of those steps. **Ghosting**, a trail behind moving things, means rejection is too loose or a motion vector is missing. Blur means the history gets resampled too often. Flicker means rejection is too strict.
+
+TAA has a second life. Since it averages over time, everything else can be noisy: one shadow ray, a few fog steps, a dithered fade. Many modern renderers are built around that bargain.
+
+#### Small Spices
+
+Film grain, vignette, chromatic aberration (colored fringes), lens dirt, sharpening, color grading with a 3D lookup table. Each is a few lines. Together they look like a phone filter. Choose two.
+
+> **Try It Yourself (5 mins):** With 10 percent new and 90 percent old, how much does a color from ten frames ago still contribute? Roughly how many plain-averaged frames is that as smooth as? (For a blend factor a, the answer is (2 - a)/a.)
+
+### 32. Compute Shaders
+
+So far, every program was tied to a triangle or a pixel. A **compute shader** is just a program that runs many times at once. You hand it buffers and textures, say how many copies to run, and it can write *anywhere*. That last word is the difference. A fragment shader can only write its own pixel.
+
+#### Groups and Threads
+
+You launch copies in **workgroups**. The shader declares a group's size, such as `@workgroup_size(64)`, and your app asks for a number of groups. For 100,000 particles with groups of 64, that's 1,563 groups, rounding up. Each copy reads its own number, the `global_invocation_id`, to know which particle is its job.
+
+Threads in one group can share a small block of fast memory and wait for each other. Threads in different groups can't. Sizes of 64, or 8 by 8 for images, are a safe starting point.
+
+#### 100,000 Particles
+
+![A dark blue field with thousands of glowing particles tracing curved currents and eddies, brightest where the streams converge](figures/fig15_current.jpg)
+
+*Figure 17. Particles following an invented ocean current. The picture is a count of how many particles are in each pixel.*
+
+Here's the shader that moves them, from `current.wgsl`:
+
+```wgsl
+@compute @workgroup_size(64)
+fn cs_move(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= params.count) { return; }
+    var q = particles[id.x];
+    let e = 0.001;
+    let dx = stream(q.pos + vec2f(e, 0.0)) - stream(q.pos - vec2f(e, 0.0));
+    let dy = stream(q.pos + vec2f(0.0, e)) - stream(q.pos - vec2f(0.0, e));
+    let current = vec2f(dy, -dx) / (2.0 * e);            // the slope, turned 90 degrees
+    q.vel = mix(q.vel, current, 0.1);                    // light things take time to follow
+    q.pos = fract((q.pos + q.vel * params.dt) / vec2f(aspect(), 1.0)) * vec2f(aspect(), 1.0);
+    let luck = pcg(id.x ^ pcg(params.step));             // about 1 in 100 starts over
+    if (luck % 100u == 0u) { q = Particle(scatter(luck), vec2f(0.0)); }
+    particles[id.x] = q;
+
+    let cell = vec2u(q.pos * f32(params.height));
+    if (cell.x < params.width && cell.y < params.height) {
+        atomicAdd(&cells[cell.y * params.width + cell.x], 1u);   // many threads, one cell
+    }
+}
+```
+
+The physics takes one idea. `stream` is an invisible landscape, and water flows along its contour lines, never up or down it. Turning the slope by 90 degrees gives you that direction. Flow built this way can't pile up anywhere, so the current looks natural. It's called a **stream function**, and doing the same with noise is known as curl noise.
+
+#### Races and Atomics
+
+Look at the last lines. Two particles might land in the same cell at the same instant. If both read 5, add 1, and write 6, one of them is lost. That's a **race condition**. `atomicAdd` makes the read, add and write one uninterruptible step.
+
+The other thing to watch is one pass reading what another wrote. WebGPU puts the needed waits, called **barriers**, between passes for you. Vulkan and Direct3D 12 expect you to declare them, and forgetting one gives you flicker that comes and goes.
+
+#### Image Filters
+
+Compute is also handy for images. Here's a complete sharpening filter that reads one texture and writes another:
+
+```wgsl
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var result: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8)
+fn sharpen(@builtin(global_invocation_id) id: vec3u) {
+    let size = vec2i(textureDimensions(source));
+    let p = vec2i(id.xy);
+    if (p.x >= size.x || p.y >= size.y) { return; }
+    let last = size - 1;
+    let c = textureLoad(source, p, 0).rgb;
+    let around = textureLoad(source, clamp(p + vec2i(1, 0), vec2i(0), last), 0).rgb
+               + textureLoad(source, clamp(p - vec2i(1, 0), vec2i(0), last), 0).rgb
+               + textureLoad(source, clamp(p + vec2i(0, 1), vec2i(0), last), 0).rgb
+               + textureLoad(source, clamp(p - vec2i(0, 1), vec2i(0), last), 0).rgb;
+    let sharp = c + 0.4 * (c - around * 0.25);           // push away from the average
+    textureStore(result, p, vec4f(max(sharp, vec3f(0.0)), 1.0));
+}
+```
+
+When is it better than a full-screen triangle? When you need to write to more than one place, share work between neighbors (wide blurs), or count things (a brightness histogram for automatic exposure). For a simple color change, the fragment version is often as fast and sometimes faster, since the hardware can compress its output.
+
+WebGL has no compute shaders. That's the biggest practical reason to move to WebGPU. As of December 2026, WebGPU works in current Chrome, Edge and Safari on most recent devices, and in Firefox on Windows and on Macs with Apple silicon. Linux and older Android devices are patchier. Check for `navigator.gpu`, and keep a fallback.
+
+> **Try It Yourself (10 mins):** A 1920 by 1080 image is processed by a shader with `@workgroup_size(8, 8)`. How many groups in each direction? Why does the shader still need the bounds check? Then open `/viewer/current.html` and raise the particle count until it stutters.
+
+### 33. How Renderers Are Organized: Forward, Deferred and Clustered
+
+A scene with one sun is easy. A scene with 300 street lamps makes you ask *when* to do the lighting. There are three common answers, and you'll run into all of them in engine settings.
+
+**Forward** shading is what this guide has done: each object's fragment shader loops over the lights and outputs a finished color. It's simple, and works with transparency and MSAA. But if every pixel tests 300 lights, most of the work is wasted, since most lamps are nowhere near. Pixels that later get covered are wasted too.
+
+**Deferred** shading splits the job. First, draw all the geometry and store each pixel's *ingredients*, base color, normal, roughness, depth, in a set of textures called the **G-buffer**. Then light each visible pixel exactly once. The number of objects and the number of lights stop multiplying.
+
+The price is memory. At 16 bytes per pixel, a 4K G-buffer is about 133 MB, and it gets written and read every frame. Transparency doesn't fit, since there's one surface per pixel. MSAA gets expensive. And every material has to squeeze into the same few slots.
+
+**Forward+** and **clustered** shading keep the forward style but make the light list smart. Split the view into tiles on the screen, or into 3D blocks (**clusters**) that also slice by distance. A compute shader works out which lights touch each block. Then each pixel loops over only its own block's short list.
+
+```mermaid
+flowchart TD
+    A["How many lights reach a typical pixel?"] -->|"A few"| B["Forward: simplest"]
+    A -->|"Many"| C["Lots of glass, MSAA or VR?"]
+    C -->|"Yes"| D["Clustered forward"]
+    C -->|"No"| E["Does the platform have memory bandwidth to spare?"]
+    E -->|"Yes"| F["Deferred, often with clustered lights"]
+    E -->|"No"| D
+```
+
+*Figure 18. A starting point for choosing. Real engines mix these: deferred for opaque things, forward for glass.*
+
+Phones deserve a note. Their GPUs render in small tiles kept in on-chip memory (*Modern GPU Design*, Section 17), so a G-buffer that never leaves the chip can be cheap there, if you use the API features meant for it. A naive port of a desktop deferred renderer does badly.
+
+#### The Depth Prepass
+
+A trick that suits all of them: draw everything once with *no* color, only depth. Then draw again for real. Now the depth test rejects every hidden pixel before the expensive shader runs. You pay for the vertices twice to pay for each pixel once. It's worthwhile when your pixels are costly and your scene has lots of **overdraw**, which is several surfaces stacked up behind each other.
+
+> **Try It Yourself (5 mins):** A view has 2 million pixels, an average of 3 layers of overdraw, and 100 lights. Count the light calculations for plain forward, for deferred, and for clustered with 5 lights per cluster and a depth prepass. Which number is a surprise?
+
+### 34. Ray Tracing and Temporal Upscaling, in Outline
+
+Two technologies dominate graphics news. You won't write either from scratch this month, but you should know what they're doing.
+
+#### Ray Tracing
+
+Rasterization asks "which pixels does this triangle cover?" **Ray tracing** asks the reverse: "what does this ray hit?" That's the right question for shadows, reflections and bounced light, where the interesting object may be off screen.
+
+You did it in Part 4 with a distance function. With triangles, testing millions of them per ray is hopeless, so the driver builds a tree of nested boxes called a **BVH**. Miss a box and you skip everything in it. Recent GPUs do the box and triangle tests in hardware (*Modern GPU Design*, Section 18).
+
+You'll meet two styles of programming:
+
+- **Ray queries:** any shader can fire a ray and get the answer inline. Best for a simple shadow or occlusion ray.
+- **Ray tracing pipelines:** you supply separate shaders for ray generation, hits and misses, and the system calls the right one. Best for full reflections with many materials.
+
+**Path tracing** follows light through many bounces, picking random directions. It's what films use, and it's the reference everything else is judged against. With only one or two paths per pixel, though, the picture is speckled with noise. So a real-time ray tracer always comes with a **denoiser**, which blurs cleverly across neighbors and time.
+
+WebGPU has no ray tracing in its standard yet. You can still trace rays through your own BVH in a compute shader.
+
+#### Temporal Upscaling
+
+Rendering at 4K means 8.3 million pixels. Rendering at 1440p is 3.7 million. What if you could draw the small one and end up with something close to the big one?
+
+It's TAA with ambition. The camera jitters by a fraction of a pixel each frame, so over several frames you've sampled spots *between* the low-resolution pixels. Motion vectors line the old samples up with the new ones, and a filter builds the large image. The information is real. It's spread over time.
+
+The filter can be a hand-written formula or a small neural network. The vendor names are **DLSS** (NVIDIA), **FSR** (AMD), **XeSS** (Intel) and **MetalFX** (Apple). They change every few months, and some versions only run on that vendor's newest cards. DLSS 5 launched in September 2026 for the RTX 50 series only, for example. Check the current requirements before you plan around one.
+
+What they need from *you* is the same everywhere, and most quality complaints come from getting it wrong:
+
+- **Motion vectors for everything,** including vertex animation, scrolling textures and particles.
+- **The exact jitter** you used this frame.
+- **Depth,** and the picture in linear light *before* tone mapping.
+- **A sharper mip bias.** You're rendering small but showing big, so ask for finer texture levels. The usual formula is $\log_2(\text{render width} / \text{display width})$.
+- **A signal when the camera cuts,** so old frames get thrown away.
+
+**Frame generation** goes further and invents whole frames between real ones. It makes motion smoother, but it doesn't make the game respond faster. The invented frames know nothing about your last button press.
+
+> **Try It Yourself (5 mins):** You render at 1440p (2,560 wide) and upscale to 4K (3,840 wide). What fraction of the pixels are you shading, and what mip bias should you use? A flag waves in the vertex shader but has no motion vectors. What will it look like?
+
+### 35. Precision: When Numbers Run Out
+
+Some bugs only show up after ten minutes, or only on a phone, or only far from the origin. Nearly all of them are precision.
+
+#### What You've Got
+
+A 32-bit float has about 7 significant digits, and they *float*: fine steps near zero, coarse ones far away. A 16-bit float has about 3 digits.
+
+| Value near | Step in 32-bit | Step in 16-bit |
+| :--- | ---: | ---: |
+| 1 | 0.0000001 | 0.001 |
+| 100 | 0.000008 | 0.06 |
+| 2,048 | 0.0002 | 2 |
+| 100,000 | 0.008 | out of range |
+
+*3D Math & Transformations* explains where those steps come from (its Section 37). Here's how they bite in shaders.
+
+#### The Time Bomb
+
+Your app passes `u_time` in seconds. After a day, it's 86,400, and a 32-bit float there moves in steps of about 0.008 seconds. Your 60 frames-per-second animation needs steps of 0.017. It starts to stutter. On a phone in 16-bit math, it goes wrong within a minute or two.
+
+The fix is to never let time grow. Wrap it in the *app*, in double precision, at a length where everything repeats:
+
+```js
+const loop = 3600;                                        // seconds
+gl.uniform1f(timeLocation, (performance.now() / 1000) % loop);
+```
+
+You'll get one jump per hour, unless the loop length fits your animation. For a rotation, send the angle, wrapped to one turn.
+
+#### Phones Are Honest
+
+In GLSL ES, `mediump` means "16 bits is enough," and on a desktop it's usually ignored: you get 32 bits anyway. On many phones you really get 16. So a shader with `precision mediump float;` works perfectly on your computer and turns to blocks on a phone. Write `precision highp float;` at the top, then lower individual values on purpose, once it works.
+
+Colors and unit vectors are fine in 16 bits, and it's faster on many mobile GPUs. Positions, texture coordinates on large textures, time and depth are not. WGSL makes you choose openly, with `f16` as an optional feature. In HLSL it's `min16float` or `float16_t`, and in Metal it's `half`.
+
+#### The Usual Suspects
+
+- **Shaking far from the origin.** At 100 km, positions move in steps of 8 mm. Subtract the camera's position on the CPU, and give the GPU small numbers.
+- **Flickering where two surfaces meet:** **z-fighting**. Push the near plane out, use reversed depth, or add a polygon offset. (*3D Math*, Section 14.)
+- **NaN,** "not a number." It comes from `sqrt` of a negative, `0.0/0.0`, `normalize` of a zero vector, or `pow` of a negative. One NaN pixel looks like nothing, until a blur spreads it into a black square. Guard with `max(x, 0.0)` and `max(length, 1e-5)`.
+- **Comparing for equality.** Two routes to the same number seldom match in the last digit. Compare with a small tolerance.
+
+> **Try It Yourself (5 mins):** 32-bit floats between 65,536 and 131,072 are spaced 1/128 apart. How many distinct time steps does a 60 frames-per-second game get per frame after a day? After how many seconds does a 16-bit float's step grow larger than 1/60? (Between 16 and 32, its step is 1/64.)
+
+### 36. Making It Fast
+
+Rule one: measure. Rule two: when you're sure you know what's slow, measure anyway.
+
+#### A Budget
+
+At 60 frames a second you have 16.7 ms for everything. At 120, it's 8.3. Think in milliseconds, never frames per second. Going from 60 to 50 costs 3.3 ms, and from 200 to 190 costs about a quarter of one. The same "ten frames" is a completely different amount of work.
+
+#### Which Part Is Slow?
+
+Three quick experiments narrow it down, with no tools at all:
+
+1. **Halve the resolution.** If it gets much faster, pixels are your problem: the fragment shader, blending or bandwidth.
+2. **Replace the fragment shader with a flat color.** If *that's* what helps, it's your shader's math or its texture reads.
+3. **If neither helps,** look at the vertices, or at the CPU. A CPU stuck preparing thousands of draw calls looks just like a slow GPU from outside.
+
+#### What Actually Helps
+
+In rough order of payoff:
+
+- **Do it at lower resolution.** Half size is a quarter of the pixels. Fog, glow, ambient occlusion and blurry reflections all survive it.
+- **Do it less often.** Bake it, or spread it over several frames.
+- **Don't draw what can't be seen.** Draw opaque objects front to back, or add a depth prepass.
+- **Move math up the pipeline.** Something the same for all pixels belongs in a uniform. Something that changes smoothly belongs in the vertex shader.
+- **Read fewer textures, and smaller ones.** A cache miss can cost more than dozens of multiplications. Pack roughness, metallic and occlusion into one texture's three channels.
+- **Use 16-bit math on mobile** where it's safe.
+
+#### About Branches
+
+"Never use `if` in a shader" is old advice, and mostly wrong today. A branch on a uniform is nearly free. A branch that groups of neighboring pixels agree on saves real work, as in `sdRocks`, which skips its noise far from the rock. What hurts is neighbors that *disagree*, because the group then runs both sides (*Modern GPU Design*, Section 4). And beware of the "clever" version, `mix(expensiveA(), expensiveB(), t)`. That always runs both.
+
+#### Two Traps
+
+**Compiler magic.** Shader compilers are good. Rewriting `x * 2.0` as `x + x` does nothing. Change the *algorithm*.
+
+**Heat.** A phone can run your shader beautifully for a minute, then slow down to cool off. Test for ten. On laptops and phones, also think about what you're spending. A background animation that keeps a GPU busy is draining somebody's battery for decoration. Cap the frame rate, and pause when the page is hidden.
+
+> [!NOTE]
+> **Stutter is not slowness.** If a game runs smoothly and then hitches the first time an explosion appears, it's probably compiling a shader variant at that moment. The cure is to compile ahead of time, behind a loading screen.
+
+> **Try It Yourself (10 mins):** In the viewer, set the lighthouse to full resolution, then to half, and compare the milliseconds. Does the time drop to a quarter? If not, what else might be in that number? Then change the beam's 48 steps to 12 in the shader. Can you see the difference?
+
+### 37. Debugging and Profiling Tools
+
+There's no `print` in a shader, and a debugger has to deal with millions of runs at once. But you aren't blind.
+
+#### Paint the Answer
+
+The first tool is always color. Output the value you suspect:
+
+```glsl
+vec4 debugView(float value, float lo, float hi) {
+    if (isnan(value) || isinf(value)) return vec4(1.0, 0.0, 1.0, 1.0);  // magenta
+    float t = (value - lo) / (hi - lo);
+    if (t < 0.0) return vec4(0.0, 0.15, 0.6, 1.0);      // below range: dark blue
+    if (t > 1.0) return vec4(1.0, 0.55, 0.1, 1.0);      // above range: orange
+    return vec4(vec3(t), 1.0);                          // in range: gray
+}
+```
+
+Now a single picture tells you where the value is in range, out of range, or broken. The blue is dark and the orange is bright, so the two stand apart even if you don't see the hues.
+
+Two companions: split the screen, with the old version on the left half and the new on the right (`gl_FragCoord.x < 0.5 * u_resolution.x`). And return early. Put `fragColor = ...; return;` halfway down and see whether everything up to there is healthy. Move it down until the picture breaks, and you've found your line.
+
+#### Frame Debuggers
+
+A **frame debugger** records every GPU command in one frame and lets you step through them: see each draw, open each texture, inspect the values that went in.
+
+| Tool | Works with | Notes |
+| :--- | :--- | :--- |
+| **RenderDoc** | Vulkan, Direct3D 11 and 12, OpenGL, OpenGL ES, on Windows, Linux and Android | Free and open source; the default choice; no Mac version |
+| **PIX** | Direct3D 12 on Windows | Microsoft's own; captures and timing |
+| **Xcode's Metal debugger** | Metal on Apple devices | Capture from Xcode; shader debugging and cost per line |
+| **Nsight Graphics** | NVIDIA GPUs | Deep profiling |
+| **Radeon GPU Profiler** | AMD GPUs | Deep profiling |
+| **WebGPU Inspector** | WebGPU in Chrome and Firefox | Browser extension |
+| **Spector.js** | WebGL | Browser extension |
+
+The habit to build: when something's missing, capture the frame and find the draw that should have made it. Did it happen? Were the vertices in the right place? Did the pixels run, or did the depth test reject them? Was the texture bound? You can usually answer in two minutes what guessing takes two hours to find.
+
+#### Timing
+
+Measure on the GPU, not with a clock around your draw calls. Those return at once, before the GPU has even started. Timer queries (in OpenGL, or `timestamp-query` in WebGPU) give the real duration of a pass. `bench.py` uses them.
+
+Run it several times and take the best or the median. Laptops change speed with temperature and power, and other programs share the GPU.
+
+#### Keep the Validation Layer On
+
+Vulkan, Direct3D 12 and Metal all have an optional checker that watches your API calls and complains in plain sentences. In WebGPU it's always on, and the messages appear in the browser console. Read the *first* error. The next forty are usually its children.
+
+> **Try It Yourself (10 mins):** Add `debugView` to `lighthouse.frag` and use it to show the ray distance `t`, with a range of 30 to 100. Where's the picture orange, and where's it blue? Then make the ray miss everything and see what your code does with -1.
+
+### 38. Safety and Accessibility: Flashes, Motion and Color
+
+You're writing code that controls how much light hits somebody's eyes. For a few people, the wrong pattern causes a seizure. This is the one section in the guide that isn't optional.
+
+#### Photosensitive Epilepsy
+
+About 1 in 100 people have epilepsy, and for around 3 percent of those, according to the UK's Epilepsy Society, flashing light or bold patterns can trigger a seizure. Some find out only when it happens. The most provocative rates are between 3 and 30 flashes a second.
+
+This isn't theoretical. In December 1997, a few seconds of rapidly alternating color in a Japanese television cartoon sent 685 children to hospital. Broadcasting rules changed because of it.
+
+The web standard, **WCAG 2.2**, sets a clear limit in Success Criterion 2.3.1. In short:
+
+- **No more than three flashes in any one-second period,** or else the flashing must stay below the thresholds.
+- A **flash** is a pair of opposing changes in brightness of 10 percent or more of the maximum, where the darker state is below 80 percent.
+- **Small flashes** are exempt: a combined area of no more than a quarter of any 10-degree patch of the viewer's vision. At a typical desktop distance, that's about 341 by 256 pixels on a 1024 by 768 screen.
+- **Saturated red** gets its own, separate rule, because it's more provocative.
+
+The stricter, simpler version, 2.3.2, has no exceptions: never more than three flashes a second. Follow that one, and you don't have to measure any areas.
+
+#### What It Means for Shaders
+
+- **Watch your frequencies.** `sin(u_time * k)` completes $k/(2\pi)$ cycles per second. At three a second, k is about 19. Stay well below. The Gull Point beam passes once every six seconds.
+- **Random flicker is worse than it looks.** Noise sampled once per frame flashes at up to half your frame rate. Smooth it over time, and keep the range small.
+- **Explosions, lightning, muzzle flashes, strobes:** fade the whole-screen part, or let one flash stand in for five.
+- **Bold moving stripes and checkerboards** can trigger seizures without any flashing.
+- **Bugs count too.** A NaN that turns the screen black every other frame is a strobe. When you're debugging something that flickers, shrink the window and look away between tests.
+- **HDR raises the stakes.** A flash at 1,000 nits is a different event from one at 200.
+
+> [!WARNING]
+> **A warning screen isn't enough.** People skip it, or walk into the room halfway through. Make the default safe, then offer a "reduce flashing" switch for the rest. If you're shipping commercially, have the footage checked with a proper analysis tool. This section is a summary, not a certification.
+
+#### Motion
+
+Swooping cameras, screen shake, heavy motion blur and parallax backgrounds make some people ill. Operating systems have a "reduce motion" setting, and browsers tell you about it:
+
+```js
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let running = !calm.matches;                      // start paused if asked
+calm.addEventListener("change", () => { running = !calm.matches; });
+```
+
+The guide's viewer does this. A still frame of a good shader is still a good picture.
+
+#### Color
+
+Roughly 1 man in 12 and 1 woman in 200 of Northern European descent has some form of color blindness, usually affecting reds and greens. If color carries meaning (enemy or friend, safe or dangerous), add a second cue: shape, brightness, a pattern, an icon, a label. Blue against orange is a much safer pair than red against green. Turning your picture to gray with the `luminance` function from Section 11 is a quick check. If you can't tell two things apart in gray, some of your players can't tell them apart either.
+
+> **Try It Yourself (5 mins):** A shader uses `0.5 + 0.5 * sin(u_time * 40.0)` for the brightness of the whole screen. How many flashes per second is that? Does it pass? What's the largest multiplier that gives no more than one flash per second?
+
+### 39. My Screen Is Black (Or Pink, Or Flickering), Now What?
+
+It happens to everybody, every week, forever. Work from the top. Don't change five things at once.
+
+```mermaid
+flowchart TD
+    A["Is there an error in the console or log?"] -->|"Yes"| B["Fix the first one only"]
+    A -->|"No"| C["Output a solid orange. Do you see it?"]
+    C -->|"No"| D["The draw is the problem: target, viewport, culling, depth"]
+    C -->|"Yes"| E["Output the inputs: uv, uniforms, textures"]
+    E -->|"One looks wrong"| F["Fix how the app sends it"]
+    E -->|"All fine"| G["Return early, and move the return down until it breaks"]
+```
+
+*Figure 19. Black screen triage. The solid color test splits the problem in half.*
+
+#### The Screen Is Black
+
+- **The shader didn't compile.** Always print the compile and link logs. WebGL fails silently if you don't ask.
+- **A uniform is zero.** An unset `u_resolution` means dividing by zero. Show it: `fragColor = vec4(u_resolution / 4000.0, 0.0, 1.0);`.
+- **Everything is NaN.** Use `debugView` from Section 37.
+- **It's drawing, but too dark.** Multiply the result by 100. If a picture appears, it's exposure, or a light in the wrong units.
+- **Triangles face the wrong way.** Turn off back-face culling.
+- **The camera is inside something,** or looking the other way.
+- **The canvas has zero size,** or alpha is 0 and you're seeing the page behind it.
+
+#### The Screen Is Pink
+
+Bright magenta is a message. Unity uses it for a shader that failed to compile or doesn't match the render pipeline, and other tools use similar signals for a missing material or texture. Look for the error in the log, not in the picture.
+
+#### It Flickers
+
+- **Two surfaces fight** in a pattern that shifts with the camera: z-fighting (Section 35).
+- **Speckles crawl on shiny or distant surfaces:** aliasing. Mipmaps, higher roughness, TAA.
+- **Every other frame is wrong:** you're reading the texture you're writing to, or your two swap textures are out of step. In Vulkan or Direct3D 12, suspect a missing barrier.
+- **Random garbage:** uninitialized memory. Clear your targets, and give every variable a starting value.
+
+#### It Looks Wrong
+
+| You see | Suspect |
+| :--- | :--- |
+| Washed out, pale | Encoded to sRGB twice (§10) |
+| Too dark, harsh shadows | Never encoded (§10) |
+| Stripes on lit surfaces | Shadow acne (§21) |
+| Shadows floating free | Too much bias (§21) |
+| Upside down | The y axis differs (§4) |
+| Stretched circles | Divided by width *and* height (§5) |
+| Bumps look like dents | Normal map green channel (§19) |
+| Thin lines at tile seams | Derivatives across `fract` (§8) |
+| Black squares that grow | One NaN in a blur (§35) |
+| Stripes in the sky | Banding (§13) |
+| Holes in a ray-marched shape | Steps too large (§24) |
+| Trails behind moving things | TAA history or motion vectors (§31) |
+
+#### It Works on My Machine
+
+- **Blocky or jittery on phones:** `mediump` (§35).
+- **Fails to compile elsewhere:** desktop drivers forgive things that others don't, such as an integer where a float belongs. Test on a second GPU brand, or with a strict validator.
+- **Different noise pattern:** a `sin`-based hash (§9).
+- **"Context lost" or "device lost":** a shader ran so long that the system reset the GPU. Cut your loop counts. Handle the event, because it also happens when laptops sleep.
+
+> **Try It Yourself (10 mins):** Diagnose these three. (a) A demo looks right on a laptop, but on a phone the waves turn into steps after two minutes. (b) A glow effect leaves a black rectangle that appears only when the camera looks straight down. (c) Everything's a bit pale, and dark areas are gray. Name the likely cause and your first test for each.
+
+### 40. Where to Go Next
+
+You can now read most shaders you'll find, and write the ones you need. Here's how to get good.
+
+#### A Plan for the Next Month
+
+- **Week 1: small and daily.** One tiny 2D shader a day, twenty minutes each. A clock. Rain on a window. A loading spinner. A coin. Finish each one, and don't polish.
+- **Week 2: copy from life.** Take something on your desk, such as a glass, an orange or a phone, and match it. You'll learn more about roughness from one mug than from any chapter.
+- **Week 3: use an engine.** Rebuild your favorite in Unity, Unreal or Godot, on a real mesh, with somebody else's lights.
+- **Week 4: read a masterwork.** Pick a shader you admire. Delete lines until it breaks, and write a comment on every one that's left. Then close it and write your own.
+
+#### Pick a Direction
+
+| If you liked | Look into |
+| :--- | :--- |
+| Part 2 | Generative art, motion graphics, the demoscene, pen plotters |
+| Part 3 | Material authoring, technical art, product visualization |
+| Part 4 | Distance-field modeling, volumetrics, path tracing |
+| Section 32 | Simulations, image processing, machine learning on GPUs |
+| Sections 33 to 36 | Engine and graphics programming |
+
+**Technical artist** is a real job title for people who sit between the artists and the programmers. If you enjoyed both the math and the mood in this guide, look it up.
+
+#### Habits of People Who Are Good at This
+
+- They **look at real things**: how a wet street reflects, where a shadow gets soft.
+- They build in **stages they can see**, and save every stage.
+- They **name their numbers**. `0.045` means nothing in a month. `beamSpread` does.
+- They keep **one color space rule**, and never break it.
+- They **share early**. Post the ugly version. Somebody will tell you the one thing that fixes it.
+
+The pixels don't know what they're part of. Each one does its small sum and holds up its card. You're the one in the stands who gets to see the picture.
+
+> **Try It Yourself (20 mins):** Start an empty file. Without looking anything up, write a shader that draws a soft-edged circle in the middle of the screen that slowly changes size and glows. Then check it against Sections 5, 6 and 8. If you got it, you're Pro Enough.
 
